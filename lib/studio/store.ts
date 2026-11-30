@@ -13,8 +13,8 @@ import { projectConversation, projectReply, toolKey } from "./conversation";
 import { compareText } from "./file-diff";
 import { repairToolHistory, toolNotStarted, toolOutcomeUnknown, type ToolResultPruning } from "./tool-history";
 import { inheritConversation } from "./agent-history";
-import type { ToolOutputRecord } from "./tool-output";
-import type { ToolContinuation, ToolRegistration } from "./tool-registry";
+import { repeatToolPolicy, type RepeatToolConfig, type ToolOutputRecord } from "./tool-output";
+import type { ToolContinuation, ToolRegistration, ToolResultOutcome } from "./tool-registry";
 import type { TextModelResolver } from "./providers";
 import { JOB_OUTPUT_RETAIN_BYTES, type JobOutputChannel } from "./background-jobs";
 import type { ExecutionProjection } from "./execution-hooks";
@@ -75,6 +75,10 @@ const hasUnfinishedAgentExecution = (run: string) => `(${run}.agent_role<>'media
     AND NOT EXISTS(SELECT 1 FROM events e WHERE e.project_id=${run}.project_id AND e.type='turn/end'
       AND json_extract(e.data,'$.runId')=${run}.id AND json_extract(e.data,'$.turn')=${run}.generation))))`;
 const unfinishedAgentExecution = hasUnfinishedAgentExecution("runs");
+const previousTurnDraining = `runs.parent_run_id IS NULL AND runs.agent_role<>'media' AND EXISTS(
+  SELECT 1 FROM runs previous WHERE previous.project_id=runs.project_id AND previous.session_id=runs.session_id
+    AND previous.parent_run_id IS NULL AND previous.rowid<runs.rowid AND previous.status='cancelled'
+    AND ${hasUnfinishedAgentExecution("previous")})`;
 const taskNoticeToken = (alias: string) => `CAST(${alias}.generation AS TEXT)||':'||${alias}.status||
   COALESCE(':'||json_extract(${alias}.payload,'$.cancellation.state'),'')`;
 const routedChildResult = (task: string, owner: string) => `EXISTS(SELECT 1 FROM agent_inbox routed
@@ -108,7 +112,7 @@ const agentWaitBlocked = `(runs.status='waiting'
   AND json_extract(runs.payload,'$.agent.waitingInputVersion') IS runs.input_version
   AND NOT EXISTS(SELECT 1 FROM agent_inbox i WHERE i.project_id=runs.project_id AND i.run_id=runs.id AND i.target='next-step' AND i.state='pending')
   AND (json_extract(runs.payload,'$.agent.waitingForJob') IS 1 OR (NOT EXISTS(SELECT 1 FROM agent_inbox i WHERE i.project_id=runs.project_id AND i.run_id=runs.id
-    AND i.target='next-step' AND i.kind='agent' AND i.state='ready'
+    AND i.target='next-step' AND (i.kind='agent' OR (i.kind='user' AND json_extract(i.source,'$.kind')='answer_to_pending_question')) AND i.state='ready'
     AND i.id NOT IN (SELECT value FROM json_each(runs.payload,'$.agent.seenUserIds')))
   AND NOT EXISTS(SELECT 1 FROM runs notice WHERE notice.project_id=runs.project_id AND notice.session_id=runs.session_id
     AND ${currentAgent("notice")}
@@ -216,6 +220,7 @@ export class Store {
   readonly tools?: readonly ToolRegistration[];
   readonly resolveModel?: TextModelResolver;
   readonly modelRetry: ModelRetryPolicies;
+  readonly repeatTool: ReturnType<typeof repeatToolPolicy>;
   readonly completionDelivery: "quiet" | "wakeup";
   readonly maxParallelTools: number;
   readonly maxDelegationDepth: number;
@@ -224,11 +229,12 @@ export class Store {
   readonly jobWaitTimeout: number;
   readonly maxJobWaitTimeout: number;
   constructor(public db: Database, options: { agents?: readonly AgentDefinition[]; contextWindow?: number; tools?: readonly ToolRegistration[]; compaction?: CompactionConfig;
-    resolveModel?: TextModelResolver; modelRetry?: ModelRetryConfig;
+    resolveModel?: TextModelResolver; modelRetry?: ModelRetryConfig; repeatTool?: RepeatToolConfig;
     goalMaxRounds?: number; goalBlockedAfterRounds?: number; questionTimeout?: number; parallelTodos?: boolean; defaultApprovalPolicy?: "ask" | "never";
     skills?: SkillLibrary; mcp?: McpManager; presetPlugins?: PresetPlugins; scheduleToolsEnabled?: boolean; schedulePolicy?: SchedulePolicy;
     completionDelivery?: "quiet" | "wakeup"; maxParallelTools?: number; maxDelegationDepth?: number; maxConsecutiveWakes?: number; maxConcurrentJobsPerOwner?: number; jobWaitTimeout?: number; maxJobWaitTimeout?: number } = {}) {
     this.workflow = new SessionWorkflows(db, options.goalMaxRounds, options.goalBlockedAfterRounds, options.questionTimeout, options.parallelTodos, options.defaultApprovalPolicy);
+    this.repeatTool = repeatToolPolicy(options.repeatTool);
     this.completionDelivery = options.completionDelivery ?? "wakeup";
     this.maxParallelTools = options.maxParallelTools ?? 10;
     this.maxDelegationDepth = options.maxDelegationDepth ?? 1;
@@ -260,10 +266,10 @@ export class Store {
     this.scheduleToolsEnabled = options.scheduleToolsEnabled ?? false;
     this.schedulePolicy = options.schedulePolicy;
   }
-  sessionEntries(runId: string, projectId: string, after = 0): SessionEntry[] {
+  sessionEntries(runId: string, projectId: string, after = 0, through = Number.MAX_SAFE_INTEGER): SessionEntry[] {
     return this.db.prepare(`SELECT e.revision,e.kind,e.reference,e.patch FROM agent_session_events e
-      JOIN runs r ON r.id=e.run_id WHERE r.id=? AND r.project_id=? AND e.revision>? ORDER BY e.revision`)
-      .bind(runId, projectId, after).rows<{ revision: number; kind: SessionChange; reference: string | null; patch: string }>()
+      JOIN runs r ON r.id=e.run_id WHERE r.id=? AND r.project_id=? AND e.revision>? AND e.revision<=? ORDER BY e.revision`)
+      .bind(runId, projectId, after, through).rows<{ revision: number; kind: SessionChange; reference: string | null; patch: string }>()
       .map(({ patch, ...entry }) => ({ ...entry, patch: JSON.parse(patch) as SessionPatch }));
   }
   private restoreRun(row: Row): Run {
@@ -273,7 +279,7 @@ export class Store {
       sessionProjections.set(this.db, projections);
       const snapshot = projections.get(run.id);
       const previous = snapshot && snapshot.revision <= run.agentRevision ? snapshot : undefined;
-      const suffix = previous?.revision === run.agentRevision ? [] : this.sessionEntries(run.id, run.projectId, previous?.revision);
+      const suffix = previous?.revision === run.agentRevision ? [] : this.sessionEntries(run.id, run.projectId, previous?.revision, run.agentRevision);
       if ((suffix.at(-1)?.revision ?? previous?.revision) !== run.agentRevision) throw new Error("任务的会话日志不完整");
       const state = suffix.length ? replaySession(suffix, previous)! : previous!.state;
       projections.delete(run.id);
@@ -706,13 +712,30 @@ export class Store {
     return (await this.settledToolOutput(runId, callId))?.result ?? this.toolResult(runId, callId);
   }
   async settledToolOutput(runId: string, callId: string) {
-    const step = await this.db.prepare(`SELECT s.result,s.output_ref,s.output_images,t.concludes_turn,t.additional_contexts FROM execution_steps s
-      LEFT JOIN tool_receipts t ON t.run_id=s.run_id AND t.call_id=s.call_id WHERE s.run_id=? AND s.call_id=? AND s.finished_at IS NOT NULL`)
-      .bind(runId, callId).first<{ result: string | null; output_ref: string | null; output_images: string | null; concludes_turn: number | null; additional_contexts: string | null }>();
+    const step = await this.db.prepare(`SELECT s.result,s.final_outcome,s.output_ref,s.output_images,t.concludes_turn,t.additional_contexts FROM execution_steps s
+      LEFT JOIN tool_receipts t ON t.run_id=s.run_id AND t.call_id=s.call_id WHERE s.run_id=? AND s.call_id=?
+      AND (s.finished_at IS NOT NULL OR s.final_outcome IS NOT NULL)`)
+      .bind(runId, callId).first<{ result: string | null; final_outcome: string | null; output_ref: string | null;
+        output_images: string | null; concludes_turn: number | null; additional_contexts: string | null }>();
+    if (step?.final_outcome) {
+      const outcome = JSON.parse(step.final_outcome) as ToolResultOutcome;
+      return { ...outcome, images: outcome.images ?? (step.output_images ? JSON.parse(step.output_images) as AgentImage[] : undefined),
+        outputRef: outcome.outputRef ?? step.output_ref ?? undefined };
+    }
     if (step?.result == null) return null;
     return { result: JSON.parse(step.result) as Record<string, unknown>, outputRef: step.output_ref ?? undefined,
       images: step.output_images ? JSON.parse(step.output_images) as AgentImage[] : undefined, concludesTurn: step.concludes_turn === 1,
       additionalContexts: step.additional_contexts ? JSON.parse(step.additional_contexts) as AgentMessage[] : undefined };
+  }
+  /** Preserve the projected result independently of any receipt committed by the tool body. */
+  async stageToolOutcome(run: Run, callId: string, outcome: ToolResultOutcome, stoppedOutcome: ToolResultOutcome) {
+    const update = await this.db.prepare(`UPDATE execution_steps SET final_outcome=CASE
+      WHEN EXISTS(SELECT 1 FROM runs WHERE id=? AND status='cancelled') THEN ? ELSE ? END
+      WHERE run_id=? AND call_id=? AND status='running'
+      AND final_outcome IS NULL AND EXISTS(SELECT 1 FROM runs WHERE id=? AND lease_token=? AND generation=?
+        AND status IN ('running','cancelled','paused'))`)
+      .bind(run.id, json(stoppedOutcome), json(outcome), run.id, callId, run.id, run.leaseToken, run.generation).run();
+    if (!update.meta.changes) throw new AppError("任务已停止或工具已结算", 409, "RUN_STOPPED");
   }
   toolStepDispatched(runId: string, callId: string) {
     return this.db.prepare("SELECT 1 FROM execution_steps WHERE run_id=? AND call_id=? AND dispatched_at IS NOT NULL")
@@ -836,7 +859,7 @@ export class Store {
       try { result = JSON.parse(content || "{}"); } catch {}
       const status = result.code === "TOOL_NOT_STARTED" || result.status === "interrupted" ? "interrupted" :
         result.code === "TOOL_RESULT_UNKNOWN" || result.status === "unknown" ? "unknown" : result.error ? "failed" : "done";
-      statements.push(this.db.prepare(`UPDATE execution_steps SET status=?,result=?,finished_at=?,output_ref=?,output_images=?
+      statements.push(this.db.prepare(`UPDATE execution_steps SET status=?,result=?,finished_at=?,output_ref=?,output_images=?,final_outcome=NULL
         WHERE run_id=? AND call_id=? AND status='running' AND EXISTS(
           SELECT 1 FROM runs WHERE id=? AND lease_token=? AND input_version=? AND status IN ('queued','running','waiting')
         )`).bind(status, content, now(), record?.reference ?? null, record?.images?.length ? json(record.images) : null,
@@ -856,21 +879,24 @@ export class Store {
     for (const { id } of openCalls) await this.settleModelCall(run, id, {
       status: "interrupted", error: "模型请求结束前任务已停止", errorCode: "RUN_STOPPED",
     });
-    const pending = this.db.prepare(`SELECT s.seq,s.call_id,s.dispatched_at,t.result FROM execution_steps s
+    const pending = this.db.prepare(`SELECT s.seq,s.call_id,s.dispatched_at,s.final_outcome,t.result FROM execution_steps s
       LEFT JOIN tool_receipts t ON t.run_id=s.run_id AND t.call_id=s.call_id
       WHERE s.run_id=? AND s.status='running' AND EXISTS(SELECT 1 FROM runs r WHERE r.id=s.run_id
         AND r.lease_token=? AND r.generation=? AND r.status IN ('cancelled','failed')) ORDER BY s.seq`)
       .bind(run.id, run.leaseToken, run.generation)
-      .rows<{ seq: number; call_id: string; dispatched_at: string | null; result: string | null }>();
+      .rows<{ seq: number; call_id: string; dispatched_at: string | null; result: string | null; final_outcome: string | null }>();
     const statements = pending.flatMap((step) => {
-      const parsed = step.result ? JSON.parse(step.result) as Record<string, unknown> : undefined;
+      const final = step.final_outcome ? JSON.parse(step.final_outcome) as ToolResultOutcome : undefined;
+      const parsed = final?.result ?? (step.result ? JSON.parse(step.result) as Record<string, unknown> : undefined);
       const result: Record<string, unknown> = parsed?.status === "pending" ? toolOutcomeUnknown :
         parsed ?? (step.dispatched_at ? toolOutcomeUnknown : toolNotStarted);
       const status = result.status === "unknown" ? "unknown" : result.status === "interrupted" ? "interrupted" : result.error ? "failed" : "done";
       return [
-        this.db.prepare(`UPDATE execution_steps SET status=?,result=?,finished_at=? WHERE seq=? AND status='running'
+        this.db.prepare(`UPDATE execution_steps SET status=?,result=?,finished_at=?,output_ref=?,output_images=?,final_outcome=? WHERE seq=? AND status='running'
           AND EXISTS(SELECT 1 FROM runs WHERE id=? AND lease_token=? AND generation=? AND status IN ('cancelled','failed'))`)
-          .bind(status, json(result), now(), step.seq, run.id, run.leaseToken, run.generation),
+          .bind(status, json(result), now(), final?.outputRef ?? null, final?.images?.length ? json(final.images) : null,
+            final?.additionalContexts?.length ? json({ result, additionalContexts: final.additionalContexts }) : null,
+            step.seq, run.id, run.leaseToken, run.generation),
         this.toolStepEvent(run, step.call_id),
       ];
     });
@@ -1078,19 +1104,21 @@ export class Store {
     return previous;
   }
   private closedAgentTurn(parent: Run) {
+    // A delegated agent keeps the same run id when a new turn opens.
+    const scope = parent.parentRunId ? "r.id=? AND json_extract(e.data,'$.turn')<r.generation" :
+      "r.parent_run_id IS NULL AND r.agent_role=? AND (r.id<>? OR json_extract(e.data,'$.turn')<r.generation)";
     const row = this.db.prepare(`SELECT r.*,e.created_at AS ended_at,json_extract(e.data,'$.turn') AS ended_generation,
       json_extract(e.data,'$.agentRevision') AS ended_revision,json_extract(e.data,'$.reason.kind') AS ended_reason
       FROM runs r JOIN events e ON e.project_id=r.project_id AND e.type='turn/end' AND json_extract(e.data,'$.runId')=r.id
-      WHERE r.project_id=? AND r.session_id=? AND r.parent_run_id IS NULL AND r.agent_role=?
-        AND (r.id<>? OR json_extract(e.data,'$.turn')<r.generation) AND (r.agent_revision>0 OR json_type(r.payload,'$.agent')='object')
-      ORDER BY e.id DESC LIMIT 1`).bind(parent.projectId, parent.sessionId ?? "", parent.agentRole, parent.id).rows<Row>()[0];
+      WHERE r.project_id=? AND r.session_id=? AND ${scope} AND (r.agent_revision>0 OR json_type(r.payload,'$.agent')='object')
+      ORDER BY e.id DESC LIMIT 1`).bind(parent.projectId, parent.sessionId ?? "", ...(parent.parentRunId ? [parent.id] : [parent.agentRole, parent.id])).rows<Row>()[0];
     if (!row) return;
     if (row.ended_generation === row.generation) return this.restoreRun(row);
     const revision = row.ended_revision ?? this.db.prepare(`SELECT MAX(revision) AS revision FROM agent_session_events WHERE run_id=? AND created_at<=?`)
       .bind(row.id, row.ended_at).rows<{ revision: number | null } | null>()[0]?.revision;
     if (!revision) return;
     return this.restoreRun({ ...row, generation: row.ended_generation, agent_revision: revision,
-      status: row.ended_reason === "aborted" ? "cancelled" : row.ended_reason === "completed" ? "done" : "failed" });
+      status: row.ended_reason === "aborted" ? "cancelled" : ["completed", "max-tokens"].includes(String(row.ended_reason)) ? "done" : "failed" });
   }
   async treeRuns(run: Run) {
     return (await this.db.prepare("WITH RECURSIVE tree(id) AS (SELECT id FROM runs WHERE id=? AND project_id=? UNION ALL SELECT r.id FROM runs r JOIN tree ON r.parent_run_id=tree.id) SELECT * FROM runs WHERE id IN (SELECT id FROM tree)")
@@ -1234,11 +1262,22 @@ export class Store {
     if (busy) throw new AppError("该文件已有制作任务或未确认的提交，请先核对该任务：" + busy.id, 409, "OUTPUT_BUSY");
     const id = uid(), t = now();
     const payload: RunPayload = job?.payload || { instruction, sourceVersions: {}, agentDefinition: definition, childExecution: execution };
+    let seed: AgentState | undefined;
     if (inherit && !job) {
-      const closed = parent.parentRunId ? parent : this.closedAgentTurn(parent);
-      const source = (closed ? await inheritConversation(this, closed) : undefined) ?? this.sessionSeed(parent.projectId, parent.sessionId ?? "");
-      if (source) payload.agent = { messages: source.messages, step: 0, seenUserIds: [], artifactIds: [],
-        toolIndex: source.messages.findLast((message) => message.role === "assistant")?.tool_calls?.length ?? 0 };
+      const closed = this.closedAgentTurn(parent);
+      let source = closed ? await inheritConversation(this, closed) : undefined;
+      if (!source && parent.parentRunId) {
+        // The parent's initial fork can contain closed turns inherited from its own parent.
+        const [entry] = this.sessionEntries(parent.id, parent.projectId, 0, 1);
+        if (entry?.kind === "delegation/seed") source = replaySession([entry]);
+      }
+      source ??= parent.parentRunId ? undefined : this.sessionSeed(parent.projectId, parent.sessionId ?? "");
+      if (source?.messages.length) {
+        seed = { messages: source.messages, step: 0, seenUserIds: [], artifactIds: [],
+          toolIndex: source.messages.findLast((message) => message.role === "assistant")?.tool_calls?.length ?? 0 };
+        payload.agent = seed;
+        payload.agentRevision = 1;
+      }
     }
     const parentPath = definition && parent.parentRunId ? memberAddresses(await this.collaborators(parent)).get(parent.id) : "";
     const memberName = definition ? allocateMemberName(this.memberNames(parent), name) : undefined;
@@ -1252,9 +1291,11 @@ export class Store {
     const guardArgs = [...toolCallerBindings(parent.projectId, { run: parent, callId }), ...(memberName ? [parent.projectId, parent.sessionId ?? "", parent.id, memberName] : []),
       ...(outputPath ? [parent.projectId, outputPath] : []),
       ...(job?.background ? [parent.projectId, parent.sessionId ?? "", parent.id, this.maxConcurrentJobsPerOwner] : [])];
-    const mutation = this.db.prepare("INSERT INTO runs(id,project_id,intent,status,stage,progress,label,error,payload,lease_until,lease_token,created_at,updated_at,parent_run_id,agent_role,generation,input_version,background,session_id) SELECT ?,?,?,'queued',?,0,?,NULL,?,0,'',?,?,?,?,1,1,?,? WHERE " + guard)
-        .bind(id, parent.projectId, "agent", job?.stage || "agent", definition ? "等待执行" : "准备制作", json(payload), t, t, parent.id, role, job?.background ? 1 : 0, parent.sessionId ?? "", ...guardArgs);
+    const mutation = this.db.prepare("INSERT INTO runs(id,project_id,intent,status,stage,progress,label,error,payload,lease_until,lease_token,created_at,updated_at,parent_run_id,agent_role,generation,input_version,background,session_id,agent_revision) SELECT ?,?,?,'queued',?,0,?,NULL,?,0,'',?,?,?,?,1,1,?,?,? WHERE " + guard)
+        .bind(id, parent.projectId, "agent", job?.stage || "agent", definition ? "等待执行" : "准备制作", json(payload), t, t, parent.id, role, job?.background ? 1 : 0, parent.sessionId ?? "", seed ? 1 : 0, ...guardArgs);
     const results = await this.db.batch([mutation,
+      ...(seed ? [this.db.prepare(`INSERT INTO agent_session_events(run_id,revision,kind,patch,created_at)
+        SELECT ?,1,'delegation/seed',?,? WHERE changes()=1`).bind(id, json(sessionPatch(undefined, seed)), t)] : []),
       this.db.prepare("INSERT INTO agent_inputs(id,run_id,content,created_at,source) SELECT ?,?,?,?,? WHERE changes()=1")
         .bind(uid(), id, instruction, t, json({ kind: "delegation", senderRunId: parent.id, senderRole: parent.agentRole } satisfies AgentInputSource)),
       this.db.prepare("INSERT INTO tool_receipts(run_id,call_id,result,created_at) SELECT ?,?,?,? WHERE changes()=1").bind(parent.id, callId, json(result), t),
@@ -1424,25 +1465,35 @@ export class Store {
     notifyExecutions(this.db, projectId);
   }
   async appendBackgroundOutput(run: Run, lines: readonly (string | { line: string; channel: JobOutputChannel })[], format: "lines" | "chunks" = "chunks") {
-    const limit = Math.max(0, Math.min(JOB_OUTPUT_RETAIN_BYTES, run.payload.backgroundOutputLimitBytes ?? JOB_OUTPUT_RETAIN_BYTES) - 1);
-    let trimmedAt = -1;
-    const chunks = lines.map((item, index) => {
-      const chunk = typeof item === "string" ? { line: item, channel: "stdout" } : item;
+    const outputLimit = Math.max(1, Math.min(JOB_OUTPUT_RETAIN_BYTES, run.payload.backgroundOutputLimitBytes ?? JOB_OUTPUT_RETAIN_BYTES));
+    const trimmed = { output: -1, log: -1 };
+    const output = lines.map((item) => typeof item === "string" ? { line: item, channel: "stdout" } : item)
+      .filter(({ line }) => format === "lines" || line.length > 0);
+    if (!output.length) return;
+    const chunks = output.map((chunk, index) => {
+      const limit = chunk.channel === "log" ? JOB_OUTPUT_RETAIN_BYTES : outputLimit;
       const bytes = Buffer.from(chunk.line);
       if (bytes.length <= limit) return chunk;
       let offset = bytes.length - limit;
       while (offset < bytes.length && (bytes[offset] & 0xc0) === 0x80) offset++;
-      trimmedAt = index;
+      trimmed[chunk.channel === "log" ? "log" : "output"] = index;
       return { ...chunk, line: bytes.subarray(offset).toString("utf8") };
     });
     const insert = this.db.prepare(`INSERT INTO background_job_output(job_id,line,created_at,channel,fragment)
       SELECT r.id,json_extract(value,'$.line'),?,json_extract(value,'$.channel'),? FROM runs r,json_each(?)
       WHERE r.id=? AND r.project_id=? AND r.background=1 AND r.status='running' AND r.lease_token=?
       ORDER BY CAST(key AS INTEGER)`).bind(now(), Number(format === "chunks"), json(chunks), run.id, run.projectId, run.leaseToken);
-    const [received] = await this.db.batch([insert, ...(trimmedAt < 0 ? [] : [
-      this.db.prepare(`INSERT INTO background_job_truncation(job_id,through_seq) SELECT ?,last_insert_rowid()-? WHERE changes()>0
-        ON CONFLICT(job_id) DO UPDATE SET through_seq=MAX(through_seq,excluded.through_seq)`)
-        .bind(run.id, chunks.length - trimmedAt - 1),
+    const [received] = await this.db.batch([insert, ...(trimmed.output < 0 && trimmed.log < 0 ? [] : [
+      this.db.prepare(`INSERT INTO background_job_truncation(job_id,through_seq,log_through_seq)
+        SELECT ?,COALESCE(last_insert_rowid()-?,0),COALESCE(last_insert_rowid()-?,0) WHERE changes()>0
+        ON CONFLICT(job_id) DO UPDATE SET through_seq=MAX(through_seq,excluded.through_seq),
+          log_through_seq=MAX(log_through_seq,excluded.log_through_seq)`)
+        .bind(run.id, trimmed.output < 0 ? null : chunks.length - trimmed.output - 1,
+          trimmed.log < 0 ? null : chunks.length - trimmed.log - 1),
+      // A chunk that alone exceeded the cap evicts the older chunks before its UTF-8 tail is kept.
+      this.db.prepare(`DELETE FROM background_job_output WHERE job_id=? AND changes()>0 AND seq < (
+        SELECT CASE WHEN channel='log' THEN log_through_seq ELSE through_seq END
+        FROM background_job_truncation WHERE job_id=?)`).bind(run.id, run.id),
     ])]);
     if (!received.meta.changes) throw new AppError("后台任务已停止", 409, "RUN_STOPPED");
   }
@@ -1752,7 +1803,7 @@ export class Store {
     if (current.leaseToken !== run.leaseToken || current.status !== "running") return new AppError("任务已停止，未写入文件", 409, "RUN_STOPPED");
     return new AppError("文件版本、名称或锁定状态已变化，本次未写入，请重新读取", 409, "VERSION_CONFLICT");
   }
-  async finishAgent(run: Run, content: string) {
+  async finishAgent(run: Run, content: string, beforeClose?: () => Promise<boolean>) {
     const state = run.payload.agent!;
     const truncated = state.finalReplyReason === "max-tokens";
     const missingResult = Boolean(run.parentRunId && run.payload.childExecution?.outputSchema && !state.structuredResult);
@@ -1768,12 +1819,18 @@ export class Store {
     const pendingChild = `SELECT 1 FROM runs c WHERE c.project_id=runs.project_id AND c.session_id=runs.session_id AND c.background=0
       AND c.status IN ('done','failed','cancelled','paused') AND (c.parent_run_id=runs.id OR ${routedChildResult("c", "runs")})
       AND COALESCE(json_extract(?, '$."' || c.id || '"'),'')<>${taskNoticeToken("c")}`;
+    const readiness = "WHERE id=? AND project_id=? AND lease_token=? AND status IN ('queued','running') AND NOT EXISTS(" + inputGuard + ")" +
+      (!run.parentRunId ? " AND NOT EXISTS(" + pendingStep + ")" : "") + " AND NOT EXISTS(" + pendingBackground + ") AND NOT EXISTS(" + pendingChild + ")";
+    const guard = [run.id, run.projectId, run.leaseToken, json(state.seenUserIds), json(state.backgroundNotices || {}), json(state.childNotices || {})];
+    if (beforeClose) {
+      if (!this.db.prepare("SELECT 1 FROM runs " + readiness).bind(...guard).rows().length) return false;
+      if (!await beforeClose()) return false;
+    }
     const results = await this.db.batch([
-      this.db.prepare("UPDATE runs SET status=?,stage=?,progress=100,label=?,result_text=?,stream_text='',error=?,error_code=?,lease_until=0,updated_at=? WHERE id=? AND project_id=? AND lease_token=? AND status IN ('queued','running') AND NOT EXISTS(" + inputGuard + ")" +
-        (!run.parentRunId ? " AND NOT EXISTS(" + pendingStep + ")" : "") + " AND NOT EXISTS(" + pendingBackground + ") AND NOT EXISTS(" + pendingChild + ")")
+      this.db.prepare("UPDATE runs SET status=?,stage=?,progress=100,label=?,result_text=?,stream_text='',error=?,error_code=?,lease_until=0,updated_at=? " + readiness)
         .bind(missingResult ? "failed" : "done", missingResult ? run.stage : "done", missingResult ? "执行停止" : truncated ? "回复已截断" : "已完成", content,
           missingResult ? "子智能体未通过 structured_output 提交结构化结果" : null, missingResult ? "STRUCTURED_OUTPUT_MISSING" : truncated ? "MODEL_TRUNCATED" : null,
-          now(), run.id, run.projectId, run.leaseToken, json(state.seenUserIds), json(state.backgroundNotices || {}), json(state.childNotices || {})),
+          now(), ...guard),
       ...(!run.parentRunId ? [this.db.prepare("UPDATE messages SET content=?,artifact_ids=? WHERE run_id=? AND role='assistant' AND changes()=1")
         .bind(content, json(state.artifactIds), run.id)] : []),
       this.db.prepare("INSERT INTO events(project_id,type,data,created_at) SELECT ?,'message',?,? WHERE changes()=1").bind(run.projectId, json({ runId: run.id }), now()),
@@ -2135,7 +2192,7 @@ export class Store {
     const r = await this.db.prepare(`UPDATE runs SET status='running',lease_until=?,lease_token=?,lease_owner=?,updated_at=?,
       background=CASE WHEN stage='inspecting' AND agent_role='media' AND json_type(payload,'$.inspection')='object' THEN 1 ELSE background END
       WHERE id=? AND project_id=? AND status IN ('queued','running','waiting') AND lease_until<? AND next_attempt_at<=?
-      AND NOT ${dependencyPending} AND NOT ${agentWaitBlocked} AND NOT ${interactionWaitBlocked}`)
+      AND NOT (${previousTurnDraining}) AND NOT ${dependencyPending} AND NOT ${agentWaitBlocked} AND NOT ${interactionWaitBlocked}`)
       .bind(Date.now() + 240000, uid(), process.pid, now(), id, projectId, Date.now(), Date.now()).run();
     return Boolean(r.meta.changes);
   }
@@ -2174,9 +2231,10 @@ export class Store {
     return current;
   }
   async releaseLease(run: Run) {
-    const released = await this.db.prepare("UPDATE runs SET lease_until=0 WHERE id=? AND lease_token=? RETURNING status")
-      .bind(run.id, run.leaseToken).first<{ status: Run["status"] }>();
-    if (run.agentRole !== "media" && (released?.status === "cancelled" || released?.status === "failed")) await this.settleStoppedExecution(run);
+    const status = await this.db.prepare("UPDATE runs SET lease_until=0 WHERE id=? AND lease_token=? RETURNING status")
+      .bind(run.id, run.leaseToken).first<string>("status");
+    // The next turn waits for unfinished receipts even after this lease is released.
+    if (run.agentRole !== "media" && (status === "cancelled" || status === "failed")) await this.settleStoppedExecution(run);
   }
   async attachMediaResult(run: Run, submissionId: string, media: MediaResult, label: string) {
     const patch = { mediaProvider: media.provider, providerModel: media.model, providerBaseUrl: media.baseUrl,
@@ -2283,7 +2341,7 @@ export class Store {
     await this.promoteTaskResults(size);
     await this.workflow.driveGoals(size);
     const queues = await Promise.all([interactive, "NOT(" + interactive + ")"].map((lane) =>
-      this.db.prepare("SELECT id,project_id,stage,status FROM runs WHERE (status IN ('queued','running','waiting') OR (status='cancelled' AND json_extract(payload,'$.providerTaskId') IS NOT NULL AND (json_extract(payload,'$.cancellation.state') IN ('checking','running') OR (json_extract(payload,'$.cancellation.state')='unknown' AND COALESCE(json_extract(payload,'$.cancellation.attempts'),0)<3)))) AND lease_until<? AND next_attempt_at<=? AND NOT " + dependencyPending + " AND NOT " + agentWaitBlocked + " AND NOT " + interactionWaitBlocked + " AND " + lane + " ORDER BY next_attempt_at,created_at LIMIT ?")
+      this.db.prepare("SELECT id,project_id,stage,status FROM runs WHERE (status IN ('queued','running','waiting') OR (status='cancelled' AND json_extract(payload,'$.providerTaskId') IS NOT NULL AND (json_extract(payload,'$.cancellation.state') IN ('checking','running') OR (json_extract(payload,'$.cancellation.state')='unknown' AND COALESCE(json_extract(payload,'$.cancellation.attempts'),0)<3)))) AND lease_until<? AND next_attempt_at<=? AND NOT (" + previousTurnDraining + ") AND NOT " + dependencyPending + " AND NOT " + agentWaitBlocked + " AND NOT " + interactionWaitBlocked + " AND " + lane + " ORDER BY next_attempt_at,created_at LIMIT ?")
         .bind(time, time, size).all<{ id: string; project_id: string; stage: Stage; status: string }>()));
     return queues.flatMap((rows, lane) => rows.results.map((r) => ({ id: r.id, projectId: r.project_id, stage: r.stage, cancellation: r.status === "cancelled", interactive: lane === 0 })));
   }

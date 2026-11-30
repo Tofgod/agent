@@ -73,7 +73,7 @@ test("the parallel pool persists an ordered prefix while another tool is still r
     return receipt;
   });
   const registry = new ToolRegistry({ store, project, run, settings, tasks: [], ensureCurrent: async () => {} }, [{
-    schema: tool("read_probe", "fixture", {}), label: "fixture", mode: "parallel",
+    schema: tool("read_probe", "fixture", { index: { type: "integer" } }, ["index"]), label: "fixture", mode: "parallel",
     async execute(_context, _id, args) {
       const { index } = args as { index: number };
       if (++started === 3) ready.resolve();

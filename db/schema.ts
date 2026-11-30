@@ -208,6 +208,7 @@ export const backgroundJobReads = sqliteTable("background_job_reads", {
 export const backgroundJobTruncation = sqliteTable("background_job_truncation", {
   jobId: text("job_id").primaryKey().notNull().references(() => runs.id),
   throughSeq: integer("through_seq").notNull(),
+  logThroughSeq: integer("log_through_seq").notNull().default(0),
 });
 export const backgroundWakeBudget = sqliteTable("background_wake_budget", {
   projectId: text("project_id").notNull().references(() => projects.id),

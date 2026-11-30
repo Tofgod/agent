@@ -20,7 +20,9 @@ import * as ToolJobs from "@deepseek-ai/dsh-tool-jobs";
 import SubagentRuntime from "@deepseek-ai/dsh-subagent";
 import { streamOutput, stderrOutput, oversizedOutput, outputTail } from "./extension-cases.mjs";
 import * as SubagentSpawn from "@deepseek-ai/dsh-subagent-spawn-in-process";
+import * as SubagentFork from "@deepseek-ai/dsh-subagent-fork-in-process";
 import * as SubagentControl from "@deepseek-ai/dsh-tool-subagent-control";
+import * as ToolSubagent from "@deepseek-ai/dsh-tool-subagent";
 import * as JsonlSessionPersistence from "@deepseek-ai/dsh-session-persistence-jsonl";
 import TeamService from "@deepseek-ai/dsh-agent-team";
 import SessionReferenceResolver from "@deepseek-ai/dsh-session-reference";
@@ -28,7 +30,7 @@ import { DeepSeekFileStore, DeepSeekUploadIndex } from "@deepseek-ai/dsh-llm-dee
 import { LocalSpillStore } from "@deepseek-ai/dsh-spill-local";
 import LocalFileSystem from "@deepseek-ai/dsh-fs-local";
 import * as ToolFs from "@deepseek-ai/dsh-tool-fs";
-import { delegationParityProbe, innerFlowProbe, probeJobCapacity } from "./recovery-cases.mjs";
+import { delegationParityProbe, innerFlowProbe, nestedForkProbe, nestedForkTrace, probeJobCapacity } from "./recovery-cases.mjs";
 import {
   authorizationCases, childPrompt, childTool, currentPrompt, earlierPrompt, earlierReply, firstDelta,
   imageTransportFixture, messagesHistory, messagesResponse, mixedArguments, overflowCases, peerMessage, peerReply, prunableReceipt, recentReceipt, requestReplay, secondDelta, shortenedHistory,
@@ -618,6 +620,57 @@ async function nestedNames() {
           senderIdentified, parentIdentified: ctx.subagents.namesOf(recipient).parent === names[1],
           bareLeafIsNotAChild: await ctx.subagents.resolveName(lead, leaf, signal) === leaf };
       } finally { release.resolve(); }
+    });
+  } finally { await rm(root, { recursive: true, force: true }); }
+}
+
+async function nestedFork({ inherited, continued }) {
+  const probe = nestedForkProbe, root = await mkdtemp(join(tmpdir(), "harness-nested-fork-"));
+  try {
+    return await withLoop(async (ctx) => {
+      await mountSubagents(ctx, root);
+      await ctx.plugin(SubagentFork, { providerName: "fork" });
+      await ctx.plugin(ToolSubagent, { provider: "fork", toolName: "subagent_fork", maxDepth: 2 });
+      ctx.tools.register(defineContentToolFixture({ name: "read_file", description: "Read a finding", parameters: { file_path: { type: "string", required: true } },
+        async execute() { return blocks(probe.earlierReceipt); } }));
+    }, async (ctx, loop) => {
+      const leadId = SessionId("nested-fork-lead"), signal = AbortSignal.timeout(5_000);
+      const trace = Promise.withResolvers();
+      let delegated = false;
+      ctx.llm.registerAdapter(["mock"], new Adapter(async function* ({ messages, sessionId }) {
+        const has = (kind, marker) => messages.some((message) => message.role === kind && plain(message).includes(marker));
+        if (sessionId === leadId) { yield* reply(probe.leadReply); return; }
+        if (has("user", probe.instruction)) {
+          trace.resolve(nestedForkTrace(messages, plain));
+          yield* reply("reviewed");
+          return;
+        }
+        if (has("user", probe.currentInput) && !delegated) {
+          delegated = true;
+          yield { type: "block-start", index: 0, blockType: "text" };
+          yield { type: "block-end", index: 0, block: blocks(probe.currentReply)[0] };
+          yield { type: "block-start", index: 1, blockType: "tool-call" };
+          yield { type: "block-end", index: 1, block: { type: "tool-call", id: ToolCallId("nested-fork"), name: "subagent_fork",
+            arguments: JSON.stringify({ name: "reviewer", description: "Review", prompt: probe.instruction }) } };
+          yield { type: "finish", reason: { kind: "tool-calls" } };
+          return;
+        }
+        if (has("user", probe.earlierInput) && !has("tool", probe.earlierReceipt)) {
+          yield* childCalls([{ id: "closed-finding", name: "read_file", args: { file_path: probe.earlierPath } }]);
+          return;
+        }
+        yield* reply(probe.earlierReply);
+      }));
+      const lead = await loop.create(leadId, options);
+      lead.followup(user(probe.leadInput));
+      await lead.whenIdle();
+      const parent = await ctx.subagents.startActivation({ provider: inherited ? "fork" : "spawn", label: "Writer", name: "writer",
+        prompt: blocks(continued ? probe.earlierInput : probe.currentInput), parent: lead, delivery: "parent", maxDepth: 2, signal });
+      if (continued) {
+        assert.equal((await parent.result).stopReason, "completed");
+        await ctx.subagents.sendMessage(lead, parent.childId, blocks(probe.currentInput), { signal });
+      }
+      return await Promise.race([trace.promise, delay(4_000, undefined, { ref: false }).then(() => assert.fail("Nested fork did not run"))]);
     });
   } finally { await rm(root, { recursive: true, force: true }); }
 }
@@ -1235,6 +1288,7 @@ export async function referenceRecoveryScenarios() {
   const delegation = delegationParityProbe.cases, jobs = await jobOwners();
   result[delegation.reasoning] = await childReasoning();
   result[delegation.names] = await nestedNames();
+  for (const scenario of nestedForkProbe.cases) result[scenario.name] = await nestedFork(scenario);
   result[delegation.output] = jobs.trace;
   result[delegation.capacity] = jobs.capacity;
   result[innerFlowProbe.wait.case] = await consecutiveInputWaits();

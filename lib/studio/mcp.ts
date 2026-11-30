@@ -562,7 +562,7 @@ export class McpManager {
       if (registrations.some((item) => item.name === stable)) return;
       registrations.push({ name: stable, label: config.name + " · " + name, schema: { type: "function", function: {
         name: stable, description, parameters: schema,
-      } }, available, timeoutMs: callTimeout(config), matchAdmitted: true, binding: runtimeToolBinding(owner),
+      } }, available, canDispatch: available, timeoutMs: callTimeout(config), matchAdmitted: true, binding: runtimeToolBinding(owner),
       execute: async (context, _call, args) => {
         const { signal } = context;
         if (!available()) throw new AppError("MCP 工具目录已更新", 409, "MCP_CHANGED");

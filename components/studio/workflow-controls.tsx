@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
-import { Check, Circle, ListTodo, MessageCircleQuestionMark, Target } from "lucide-react";
+import { MessageCircleQuestionMark, Target } from "lucide-react";
 import type { Interaction, InteractionDecision, WorkflowView } from "@/lib/studio/workflow-types";
 import { Modal } from "./modal";
 import { pruneQuestionDrafts, QuestionComposer } from "./question-composer";
@@ -18,7 +18,7 @@ export function WorkflowControls({ scope, value, readOnly, onCommand, onDecision
 }) {
   const [review, setReview] = useState<string | undefined>();
   const item = value.interactions.find(({ id }) => id === review);
-  const { goal, todos } = value;
+  const { goal } = value;
   useEffect(() => { pruneQuestionDrafts(scope, value.interactions); }, [scope, value.interactions]);
   return <>
     {goal && <div className="workflow-line">
@@ -31,13 +31,6 @@ export function WorkflowControls({ scope, value, readOnly, onCommand, onDecision
       {!readOnly && goal.phase !== "complete" && <button type="button" onClick={() => onCommand(goal.armed ? "/goal pause" : "/goal resume")}
         disabled={!goal.armed && goal.roundsStarted >= goal.maxGoalRounds}>{goal.armed ? "暂停" : "恢复"}</button>}
     </div>}
-    {!!todos?.length && <details className="workflow-todos">
-      <summary><ListTodo size={14} aria-hidden="true"/>个人待办 {todos.filter(({ status }) => status === "completed").length}/{todos.length}</summary>
-      <ul>{todos.map(({ content, status }) => <li key={content} data-status={status}>
-        {status === "completed" ? <Check size={13} aria-label="已完成"/> : <Circle size={12} aria-label={status === "in_progress" ? "进行中" : "待处理"}/>}
-        <span>{content}</span>
-      </li>)}</ul>
-    </details>}
     {!readOnly && value.interactions.map((request) => request.kind === "question" ? <div key={request.id}>
       {visibleQuestion !== request.id && <div className="workflow-line workflow-question-summary">
         <MessageCircleQuestionMark size={14} aria-hidden="true"/>

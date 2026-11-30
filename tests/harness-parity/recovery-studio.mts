@@ -20,7 +20,7 @@ import { createToolRegistry } from "../../lib/studio/agent-tools";
 import { createAgentModel } from "../../lib/studio/providers";
 import { taskNotice, taskResult } from "../../lib/studio/agent-state";
 import { childExecution, preflightChildModel } from "../../lib/studio/child-execution";
-import { delegationParityProbe, innerFlowProbe, probeJobCapacity } from "./recovery-cases.mjs";
+import { delegationParityProbe, innerFlowProbe, nestedForkProbe, nestedForkTrace, probeJobCapacity } from "./recovery-cases.mjs";
 import {
   authorizationCases, childPrompt, childTool, currentPrompt, earlierPrompt, earlierReply, firstDelta,
   imageTransportFixture, messagesHistory, messagesResponse, mixedArguments, overflowCases, peerMessage, peerReply, prunableReceipt, recentReceipt, requestReplay, secondDelta, shortenedHistory,
@@ -84,7 +84,7 @@ async function liveRevocation() {
     const initial = { ...settings, webSearchEnabled: true };
     let live = initial, requests = 0;
     const store = new Store(db, { maxParallelTools: 1, tools: ["first", "second"].map((name) => ({
-      schema: tool(name, name, {}), label: name, mode: "parallel", available: name === "second" ?
+      schema: tool(name, name, {}), label: name, mode: "parallel", canDispatch: name === "second" ?
         ({ settings }) => settings.webSearchEnabled : undefined,
       async execute() { invoked.push(name); if (name === "first") live = { ...initial, webSearchEnabled: false }; return { result: { ok: true } }; },
     })) });
@@ -480,6 +480,53 @@ async function nestedNames() {
   } finally { db.close(); }
 }
 
+async function nestedFork({ name, inherited, continued }) {
+  const probe = nestedForkProbe, root = await mkdtemp(join(tmpdir(), "doman-nested-fork-"));
+  const filename = join(root, "studio.sqlite");
+  let db = database(filename);
+  const options = { maxDelegationDepth: 2 };
+  try {
+    let store = new Store(db, options);
+    const project = await store.createProject("local", {});
+    const first = await send(store, project, probe.leadInput);
+    assert.equal((await finish(store, project, first, async () => reply(probe.leadReply))).status, "done");
+    const leadId = await send(store, project, "Delegate the writer");
+    assert.ok(await store.claimRun(leadId, project.id));
+    const lead = await store.run(leadId, project.id);
+    const { task_id: parentId } = await store.startChild(lead, "writer", "writer", continued ? probe.earlierInput : probe.currentInput, undefined, inherited);
+    if (continued) {
+      await store.putArtifact(project.id, { path: probe.earlierPath, kind: "document", content: probe.earlierReceipt });
+      const earlier = await finish(store, project, parentId, async (_system, messages) =>
+        messages.some(({ role, content }) => role === "tool" && content?.includes(probe.earlierReceipt)) ? reply(probe.earlierReply) :
+          assistantTools([{ id: "closed-finding", name: "read_file", args: { file_path: probe.earlierPath } }]));
+      assert.equal(earlier.status, "done");
+      await store.sendAgentMessage(lead, "continue-writer", parentId, probe.currentInput);
+    }
+    const proposed = { ...assistantTools([{ id: "nested-fork", name: "delegate",
+      args: { name: "reviewer", role: "writer", context: "fork", instruction: probe.instruction } }]), content: probe.currentReply };
+    let child, requests = 0;
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const parent = await advanceRun(store, project, parentId, settings, undefined, async () => {
+        assert.equal(++requests, 1, name);
+        return proposed;
+      });
+      assert.notEqual(parent.status, "failed", parent.error ?? name);
+      [child] = await store.children(parent);
+      if (child) break;
+    }
+    assert.ok(child, name + " did not create a child");
+
+    db.close(); db = database(filename); store = new Store(db, options);
+    let trace;
+    const reviewed = await finish(store, project, child.id, async (_system, messages) => {
+      trace = nestedForkTrace(messages, ({ content }) => content ?? "");
+      return reply("reviewed");
+    });
+    assert.equal(reviewed.status, "done");
+    return trace;
+  } finally { db.close(); await rm(root, { recursive: true, force: true }); }
+}
+
 async function consecutiveInputWaits() {
   const db = database(), probe = innerFlowProbe.wait;
   try {
@@ -685,6 +732,7 @@ export async function studioRecoveryScenarios() {
   const delegation = delegationParityProbe.cases, jobs = await jobOwners();
   result[delegation.reasoning] = await childReasoning();
   result[delegation.names] = await nestedNames();
+  for (const scenario of nestedForkProbe.cases) result[scenario.name] = await nestedFork(scenario);
   result[delegation.output] = jobs.trace;
   result[delegation.capacity] = jobs.capacity;
   result[innerFlowProbe.wait.case] = await consecutiveInputWaits();
@@ -1150,7 +1198,7 @@ async function nativeHistory(thinking = false) {
   const settings = { ...DEFAULT_SETTINGS, textBaseUrl: "https://api.deepseek.com/anthropic", textApiKey: "fixture-native-" + thinking, textThinking: thinking };
   let db = database(location), invoked = 0, catalogReads = 0;
   try {
-    const registrations = ["native_a", "native_b"].map((name) => ({ schema: tool(name, "Native probe", {}), label: "Probe", available: () => active.has(name),
+    const registrations = ["native_a", "native_b"].map((name) => ({ schema: tool(name, "Native probe", { scene: { type: "number" } }), label: "Probe", available: () => active.has(name),
       async execute() { invoked++; return { result: { text: "Tool done" } }; } }));
     const open = () => new Store(db, { tools: registrations });
     let store = open();

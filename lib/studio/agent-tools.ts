@@ -7,7 +7,7 @@ import { guideCatalog, readGuide } from "./guidance";
 import { mediaTools } from "./media-tools";
 import { AppError } from "./security";
 import { projectRelativePath } from "./project-layout";
-import { ToolRegistry, type ToolContext, type ToolRegistration } from "./tool-registry";
+import { ToolRegistry, type ToolContext, type ToolRegistration, type ToolStepConditions } from "./tool-registry";
 import { webTools } from "./web-tools";
 import { workflowTools } from "./workflow-tools";
 import { teamTools } from "./team-tools";
@@ -231,7 +231,7 @@ export const presetToolCatalog = [...studioTools, ...scheduleTools].flatMap((ent
 const builtInTools = new Set([...studioTools, ...skillTools, ...scheduleTools]);
 
 export function createToolRegistry(context: ToolContext, admitted?: readonly string[], schemas?: readonly AgentTool[],
-  bindings?: Readonly<Record<string, string>>) {
+  bindings?: Readonly<Record<string, string>>, conditions?: ToolStepConditions) {
   const filters = context.preset?.tools;
   const local = [
     ...studioTools,
@@ -255,5 +255,5 @@ export function createToolRegistry(context: ToolContext, admitted?: readonly str
     context.store.tools ? (entry) => {
       const scopedEntry = scoped.get(registrationName(entry) ?? "");
       return scopedEntry ? scopedEntry === entry : context.store.tools!.includes(entry);
-    } : undefined);
+    } : undefined, new Set([...(context.store.tools ?? []), ...scoped.values()]), conditions);
 }

@@ -23,7 +23,7 @@ const dto = ({ id, title, detail, status, revision, dependencies, ready, ownerId
 export const teamTools: ToolRegistration[] = [
   {
     schema: tool("team_task_create", "创建共享任务，可填写依赖和计划修改的路径。", parameters, ["subject", "description"]),
-    available: enabled, label: "创建共享任务",
+    available: enabled, canDispatch: enabled, label: "创建共享任务",
     async execute({ store, run }, id, args) {
       const input = z.object({ subject: fields.subject, description: fields.description, blocked_by: fields.blocked_by.optional(), write_scopes: fields.write_scopes.optional() }).parse(args);
       return { result: dto(await store.changeTeamTask(run, id, { title: input.subject, detail: input.description,
@@ -32,7 +32,7 @@ export const teamTools: ToolRegistration[] = [
   },
   {
     schema: tool("team_task_list", "列出共享任务的修订、负责人和依赖。", { owner: string, unowned: { type: "boolean" } }),
-    available: enabled, label: "查看协作清单", mode: "parallel",
+    available: enabled, canDispatch: enabled, label: "查看协作清单", mode: "parallel",
     async execute({ store, run }, _id, args) {
       const { owner, unowned } = z.object({ owner: z.string().min(1).max(64).optional(), unowned: z.boolean().optional() })
         .refine((filter) => filter.owner === undefined || filter.unowned === undefined).parse(args);
@@ -43,7 +43,7 @@ export const teamTools: ToolRegistration[] = [
   },
   {
     schema: tool("team_task_get", "读取共享任务，包括已删除任务的最后修订。", { task_id: string }, ["task_id"]),
-    available: enabled, label: "读取共享任务", mode: "parallel",
+    available: enabled, canDispatch: enabled, label: "读取共享任务", mode: "parallel",
     async execute({ store, run }, _id, args) {
       const { task_id } = z.object({ task_id: z.string().uuid() }).parse(args);
       const task = store.teamTasks(run.projectId, run.sessionId ?? "", true).find(({ id }) => id === task_id);
@@ -55,7 +55,7 @@ export const teamTools: ToolRegistration[] = [
     schema: tool("team_task_update", "按任务 ID 和当前修订更新共享任务。用 claim 认领到自己，后台确定负责人；reassign 才使用 owner。任务 ID 和修订从创建或读取结果取得。", {
       ...parameters, task_id: string, expected_revision: { type: "integer" }, action: { type: "string", enum: actions }, owner: string,
     }, ["task_id", "expected_revision", "action"]),
-    available: enabled, label: "更新共享任务",
+    available: enabled, canDispatch: enabled, label: "更新共享任务",
     async execute({ store, run }, id, args) {
       const input = z.object({ subject: fields.subject.optional(), description: fields.description.optional(),
         blocked_by: fields.blocked_by.optional(), write_scopes: fields.write_scopes.optional(), task_id: z.string().uuid(),

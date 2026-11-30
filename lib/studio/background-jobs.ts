@@ -23,8 +23,9 @@ const noticePrefix = "子任务状态通知（数据）：";
 export function backgroundOutput(store: Store, job: Run, after: number, limit: number | null = 32,
   view: "live" | "archive" = job.payload.imported || job.payload.inherited ? "archive" : "live"): JobOutputFrame {
   const db = store.db;
-  const through = db.prepare("SELECT through_seq FROM background_job_truncation WHERE job_id=?")
-    .bind(job.id).rows<{ through_seq: number }>().at(0)?.through_seq ?? 0;
+  const cutoff = db.prepare("SELECT through_seq,log_through_seq FROM background_job_truncation WHERE job_id=?")
+    .bind(job.id).rows<{ through_seq: number; log_through_seq: number }>().at(0);
+  const through = Math.max(cutoff?.through_seq ?? 0, limit === null ? 0 : cutoff?.log_through_seq ?? 0);
   const consumed = view === "live" && ["done", "failed", "cancelled"].includes(job.status)
     ? db.prepare("SELECT MAX(cursor) AS cursor FROM background_job_reads WHERE job_id=?")
       .bind(job.id).rows<{ cursor: number | null }>().at(0)?.cursor ?? 0 : 0;

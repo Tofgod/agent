@@ -71,11 +71,14 @@ export async function studioWorkflowScenarios() {
     return { beforeSecondTurn, after, next: view().todos, requests: requests.length };
   });
   result[question.name] = await run("question", [questionCall(), textReply()], {}, async ({ store, scope, send, view, drive, requests }) => {
-    await send(question.input); await drive();
-    const [asked] = view().interactions, before = requests.length;
-    await store.workflow.decide(scope, asked.id, { action: "answer", answers: question.answers });
-    await drive();
-    return { before, receipt: JSON.parse(lastTool(requests).content), requests: requests.length };
+    const detach = store.workflow.attachQuestionAnswerer(scope);
+    try {
+      await send(question.input); await drive();
+      const [asked] = view().interactions, before = requests.length;
+      await store.workflow.decide(scope, asked.id, { action: "answer", answers: question.answers });
+      await drive();
+      return { before, receipt: JSON.parse(lastTool(requests).content), requests: requests.length };
+    } finally { detach(); }
   });
   result[timed.name] = await run("timed", [questionCall(), textReply("independent"), textReply("late")], { questionTimeout: timed.timeout },
     async ({ store, scope, send, view, drive, requests }) => {

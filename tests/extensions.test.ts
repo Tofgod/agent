@@ -1287,7 +1287,7 @@ test("rejected step inputs stay outside model history and a failed tool body rea
       },
       postTool({ call, outcome }) {
         if (call.function.name === "throws" && "result" in outcome && outcome.result.code === "TOOL_ERROR")
-          return { result: { code: "FIXTURE_TRANSFORMED" } };
+          return { result: { error: "fixture failure feedback", code: "FIXTURE_TRANSFORMED" } };
       },
     });
     scope.registerTool({ schema: tool("throws", "Fixture", {}), label: "Fixture", async execute() { throw new Error("tool failed"); } });

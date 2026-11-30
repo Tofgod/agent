@@ -644,15 +644,8 @@ button.history-target { text-decoration:underline; text-decoration-color:#ccc; t
 .workflow-line { display:flex; align-items:center; gap:8px; padding:4px 7px; color:#555; font-size:12px; }
 .workflow-line > :not(.workflow-label) { flex:none; }
 .workflow-label { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:#242424; }
-.workflow-line button, .workflow-todos summary { cursor:pointer; border-radius:5px; padding:3px 6px; }
-.workflow-line button:hover, .workflow-todos summary:hover, .queue-mode[aria-pressed="true"] { background:#eee; color:#171717; }
-.workflow-todos { color:#555; font-size:12px; }
-.workflow-todos summary { width:fit-content; }
-.workflow-todos summary svg { display:inline-block; vertical-align:middle; margin:0 5px; }
-.workflow-todos ul { margin:3px 0 5px; padding:0 0 0 19px; list-style:none; }
-.workflow-todos li { display:flex; align-items:start; gap:7px; padding:2px 0; }
-.workflow-todos li svg { flex:none; margin-top:2px; }
-.workflow-todos li[data-status="in_progress"] { color:#171717; font-weight:600; }
+.workflow-line button { cursor:pointer; border-radius:5px; padding:3px 6px; }
+.workflow-line button:hover, .queue-mode[aria-pressed="true"] { background:#eee; color:#171717; }
 .workflow-form fieldset { display:grid; gap:9px; min-width:0; margin:0; padding:12px; border:1px solid var(--line); border-radius:8px; }
 .workflow-form legend { padding:0 4px; font-size:13px; }
 .composer[hidden], .workflow-question[hidden] { display:none; }

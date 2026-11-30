@@ -25,6 +25,9 @@ export interface ExecutionHooks {
     MaybePromise<ToolOutcome | void>;
   requestError?(input: ExecutionScope & { code: string; message: string; attempt: number; signal: AbortSignal }):
     MaybePromise<"retry" | "fail" | void>;
+  /** Runs before an otherwise idle turn closes. Appended input is committed together at the next-step boundary. */
+  turnStopping?(input: ExecutionScope & { turn: number; step: number; signal: AbortSignal; append(content: string): void }):
+    MaybePromise<void>;
   project?(input: ExecutionScope & { kind: SessionChange; reference?: string; state: Readonly<AgentState> }):
     ExecutionProjection | void;
 }

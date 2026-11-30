@@ -52,6 +52,7 @@ const runtimeOptions = {
     historyDays: env.STUDIO_SCHEDULE_HISTORY_DAYS ? Number(env.STUDIO_SCHEDULE_HISTORY_DAYS) : undefined,
     historyRecords: env.STUDIO_SCHEDULE_HISTORY_RECORDS ? Number(env.STUDIO_SCHEDULE_HISTORY_RECORDS) : undefined },
   agents: loadAgentRoles(path.join(dataDir, "agents.json")), contextWindow, compaction, modelRetry,
+  repeatTool: env.STUDIO_REPEAT_TOOL_REMINDER ? JSON.parse(env.STUDIO_REPEAT_TOOL_REMINDER) : undefined,
   maxParallelTools: env.STUDIO_MAX_PARALLEL_TOOLS ? Number(env.STUDIO_MAX_PARALLEL_TOOLS) : undefined,
   maxDelegationDepth: env.STUDIO_MAX_DELEGATION_DEPTH !== undefined ? Number(env.STUDIO_MAX_DELEGATION_DEPTH) : undefined,
   maxConsecutiveWakes: env.STUDIO_MAX_CONSECUTIVE_WAKES !== undefined ? Number(env.STUDIO_MAX_CONSECUTIVE_WAKES) : undefined,

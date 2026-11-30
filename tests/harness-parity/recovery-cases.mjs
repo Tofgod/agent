@@ -256,6 +256,32 @@ export const innerFlowProbe = {
     a: "interruptible", b: "peer", leaf: "deeper", resume: "continue this same collaborator", done: "continuation accepted" },
 };
 
+export const nestedForkProbe = {
+  leadInput: "historical lead request",
+  leadReply: "historical lead reply",
+  earlierInput: "first writer request",
+  earlierReply: "first writer reply",
+  earlierReceipt: "settled writer finding",
+  earlierPath: "/01_创作/finding.md",
+  currentInput: "private input from the open writer turn",
+  currentReply: "private output from the open writer turn",
+  instruction: "Review the delegated outline",
+  cases: [
+    { name: "Nested fork starts fresh when its parent has no closed turn", inherited: false, continued: false },
+    { name: "Nested fork inherits the closed parent turn and its receipt", inherited: false, continued: true },
+    { name: "Nested fork can carry the completed prefix its parent inherited", inherited: true, continued: false },
+  ],
+};
+
+export function nestedForkTrace(messages, readText) {
+  const { leadInput, leadReply, earlierInput, earlierReply, earlierReceipt, currentInput, currentReply, instruction } = nestedForkProbe;
+  const has = (role, text) => messages.some((message) => message.role === role && readText(message).includes(text));
+  return { lead: has("user", leadInput) && has("assistant", leadReply),
+    completed: has("user", earlierInput) && has("assistant", earlierReply),
+    receipt: has("tool", earlierReceipt), openInput: has("user", currentInput),
+    openReply: has("assistant", currentReply), ownInstruction: has("user", instruction) };
+}
+
 export async function probeJobCapacity(start, stop, finish, limit) {
   const active = await Promise.all(Array.from({ length: limit + 1 }, (_, i) => start("a", i).then(
     (id) => ({ id }), (error) => ({ error: error.code }),

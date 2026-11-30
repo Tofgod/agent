@@ -11,10 +11,12 @@ export function streamWorkspace(request: Request, store: Store, projectId: strin
   let cursor = resume && /^\d+$/.test(resume) && Number.isSafeInteger(Number(resume)) ? Number(resume) : undefined;
   let stopped = false, timer: ReturnType<typeof setTimeout> | undefined, controller: ReadableStreamDefaultController<Uint8Array>;
   let lastSent = 0;
+  let detachAnswerer: (() => void) | undefined;
   const encoder = new TextEncoder();
   const cleanup = () => {
     if (stopped) return false;
     stopped = true;
+    detachAnswerer?.();
     clearTimeout(timer);
     request.signal.removeEventListener("abort", stop);
     return true;
@@ -28,6 +30,7 @@ export function streamWorkspace(request: Request, store: Store, projectId: strin
         if ((controller.desiredSize ?? 0) <= 0) { timer = setTimeout(poll, 180); return; }
         try {
           const { frame, active } = store.workspaceFrame(projectId, userId, cursor, sessionId);
+          detachAnswerer ??= store.workflow.attachQuestionAnswerer({ projectId, sessionId });
           if (frame) {
             controller.enqueue(encoder.encode((lastSent ? "" : "retry: 800\n") + encodeWorkspaceFrame(frame)));
             cursor = frame.type === "snapshot" ? frame.snapshot.cursor : frame.cursor;

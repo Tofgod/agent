@@ -77,7 +77,7 @@ export class PresetPlugins {
   }
   private async mount(userId: string, ids: readonly string[], key?: string): Promise<PluginScope> {
     this.validate(ids);
-    const providers: SkillProvider[] = [], tools: ToolRegistration[] = [], disposers: Dispose[] = [];
+    const providers: SkillProvider[] = [], tools = new Map<string, ToolRegistration>(), disposers: Dispose[] = [];
     const hooks: ExecutionHooks[] = [];
     const readiness: Promise<void>[] = [];
     let registering = true;
@@ -110,8 +110,10 @@ export class PresetPlugins {
       registerExecutionHooks(registration) { check(); hooks.push(registration); },
       registerTool(tool) {
         check();
-        if (typeof tool.schema === "function" && !tool.name) throw new AppError("扩展的动态工具须有固定名称");
-        tools.push(tool);
+        const name = tool.name ?? (typeof tool.schema === "function" ? undefined : tool.schema.function.name);
+        if (!name) throw new AppError("扩展的动态工具须有固定名称");
+        if (tools.has(name)) throw new AppError("同一作用域已注册工具：" + name, 409, "DUPLICATE_TOOL");
+        tools.set(name, tool);
       },
       registerMcp: (name, configuration) => {
         check();
@@ -132,9 +134,10 @@ export class PresetPlugins {
       await Promise.all(readiness);
     } catch (error) {
       await disposeAll(disposers);
+      if (error instanceof AppError && error.code === "DUPLICATE_TOOL") throw error;
       throw new AppError("会话扩展装载失败", 503, "PRESET_PLUGIN_FAILED");
     } finally { registering = false; }
-    return { key, providers, tools, hooks, dispose: () => disposeAll(disposers.splice(0)) };
+    return { key, providers, tools: [...tools.values()], hooks, dispose: () => disposeAll(disposers.splice(0)) };
   }
   async acquire(userId: string, preset: SessionPreset | null, owner?: PluginOwner) {
     if (this.stopping) throw new AppError("扩展宿主已关闭", 503);

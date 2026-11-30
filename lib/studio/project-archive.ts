@@ -14,6 +14,7 @@ import { JOB_OUTPUT_RETAIN_BYTES, type JobOutputChannel } from "./background-job
 import { replaySession, type SessionEntry, type SessionPatch } from "./session-journal";
 import { presetInput, skillName } from "./session-presets";
 import { parseToolArguments } from "./tool-history";
+import type { ToolResultOutcome } from "./tool-registry";
 import { committedRunEvent, runBoundaries } from "./session-fork";
 
 type ArchiveFile = { id: string; path: string | null; version: number; content: string; metadata: string; kind: string | null };
@@ -35,7 +36,8 @@ export function projectArchive(store: Store, projectId: string, bucket: BlobStor
     const messages = store.db.prepare("SELECT * FROM messages WHERE project_id=? ORDER BY rowid").bind(projectId).rows();
     const tasks = store.db.prepare(`SELECT id,session_id,parent_run_id,agent_role,status,stage,label,error,result_text,created_at,updated_at,
       background,progress,COALESCE(json_extract(payload,'$.operation.path'),json_extract(payload,'$.archivedOutputPath')) AS background_path,
-      EXISTS(SELECT 1 FROM background_job_truncation f WHERE f.job_id=runs.id) AS output_truncated,
+      EXISTS(SELECT 1 FROM background_job_truncation f WHERE f.job_id=runs.id AND f.through_seq>0) AS output_truncated,
+      EXISTS(SELECT 1 FROM background_job_truncation f WHERE f.job_id=runs.id AND f.log_through_seq>0) AS log_truncated,
       json_extract(payload,'$.sourceVersions') AS source_versions,json_extract(payload,'$.operation') AS operation,
       json_extract(payload,'$.providerModel') AS provider_model,json_extract(payload,'$.batch') AS batch,
       json_extract(payload,'$.forkChanges') AS fork_changes,json_extract(payload,'$.inherited') AS inherited,
@@ -60,7 +62,7 @@ export function projectArchive(store: Store, projectId: string, bucket: BlobStor
       .bind(projectId).rows<{ id: string; content: string }>();
     const steps = store.db.prepare(`SELECT s.*,t.result AS receipt_result FROM execution_steps s
       LEFT JOIN tool_receipts t ON t.run_id=s.run_id AND t.call_id=s.call_id WHERE s.project_id=? ORDER BY s.seq`)
-      .bind(projectId).rows<Record<string, unknown> & { output_images: string | null; receipt_result: string | null }>();
+      .bind(projectId).rows<Record<string, unknown> & { output_images: string | null; receipt_result: string | null; final_outcome: string | null }>();
     const references = store.db.prepare(`SELECT id,target_session_id,input_id,source_session_id,preview,total_lines
       FROM session_reference_snapshots WHERE project_id=?`).bind(projectId).rows<{
         id: string; target_session_id: string; input_id: string; source_session_id: string; preview: string; total_lines: number;
@@ -148,14 +150,17 @@ export function projectArchive(store: Store, projectId: string, bucket: BlobStor
     ...message,
     ...(source?.kind === "runtime-context" || source?.kind === "compaction" || source?.kind === "session-reference" ||
       source?.kind === "schedule-change" || source?.kind === "model-recovery" || source?.kind === "goal-round" ||
-      source?.kind === "answer_to_pending_question" ||
+      source?.kind === "answer_to_pending_question" || source?.kind === "tool-context" ||
       source?.kind === "skill-catalog" || source?.kind === "skill-invocation" ? { source } : {}),
     ...(images?.length ? { images: images.map(archiveImage) } : {}),
   });
-  const archiveSteps = steps.map(({ output_images, receipt_result, ...step }) => ({
-    ...step, result: step.result ?? receipt_result,
-    ...(output_images ? { receipt_images: (JSON.parse(output_images) as AgentImage[]).map(archiveImage) } : {}),
-  }));
+  const archiveSteps = steps.map(({ output_images, receipt_result, final_outcome, ...step }) => {
+    const outcome = final_outcome ? JSON.parse(final_outcome) as ToolResultOutcome : undefined;
+    const images = output_images ? JSON.parse(output_images) as AgentImage[] : outcome?.images;
+    return { ...step, result: step.result ?? (outcome ? JSON.stringify(outcome.result) : receipt_result),
+      ...(images?.length ? { receipt_images: images.map(archiveImage) } : {}),
+      ...(outcome?.additionalContexts?.length ? { deferred_contexts: outcome.additionalContexts.map(archiveMessage) } : {}) };
+  });
   const archiveCheckpoints = checkpoints.map(({ patch, ...row }) => {
     const change = (JSON.parse(patch) as SessionPatch).messages;
     return { ...row, messages: change ? { ...change, insert: change.insert.map(archiveMessage) } : undefined };
@@ -228,6 +233,7 @@ const forkMessage = z.object({
     z.object({ type: z.literal("tool_use"), callIndex: z.number().int().nonnegative().safe() }),
   ])) }).optional(),
   source: z.union([z.object({ kind: z.literal("compaction") }),
+    z.object({ kind: z.literal("tool-context") }),
     z.object({ kind: z.literal("goal-round"), goalId: identifier, revision: version, round: version }),
     z.object({ kind: z.literal("answer_to_pending_question"), tool: z.literal("ask_user_question"), callId: label }),
     z.object({ kind: z.literal("model-recovery") }),
@@ -273,14 +279,14 @@ const manifest = z.object({
     inherited: flag.nullable().optional(), fork_source: z.string().nullable().optional(),
     working_directory: label.nullable().optional(),
     background: flag.optional(), progress: z.number().min(0).max(100).optional(),
-    background_path: label.nullable().optional(), output_truncated: flag.optional() })).max(20000),
+    background_path: label.nullable().optional(), output_truncated: flag.optional(), log_truncated: flag.optional() })).max(20000),
   messages: z.array(z.object({ id: identifier, session_id: z.string(), role: z.enum(["user", "assistant"]), agent: label.nullable(), run_id: identifier.nullable(),
     content: z.string(), artifact_ids: z.string(), attachments: z.string(), created_at: time })).max(30000),
   steps: z.array(z.object({ run_id: identifier, call_id: label, name: label, status: z.string(), arguments: z.string(),
     result: z.string().nullable(), summary: label, started_at: time, finished_at: time.nullable(),
     request_id: identifier.nullable().optional(), call_index: z.number().int().nonnegative().nullable().optional(),
     provider_call_id: label.nullable().optional(), output_ref: identifier.nullable().optional(), dispatched_at: time.nullable().optional(),
-    receipt_images: z.array(receiptImage).max(24).optional() })).max(50000),
+    receipt_images: z.array(receiptImage).max(24).optional(), deferred_contexts: z.array(forkMessage).optional() })).max(50000),
   request_headers: z.record(requestPartId, z.record(z.unknown())).optional(),
   request_messages: z.record(requestPartId, forkMessage).optional(),
   replies: z.array(z.object({ id: identifier, run_id: identifier, content: z.string(), status: z.string(), created_at: time, settled_at: time.nullable(),
@@ -488,9 +494,13 @@ export async function restoreProjectArchive(store: Store, userId: string, buffer
     if (lines) save.push(db.prepare(`INSERT INTO background_job_output(job_id,line,created_at,channel,fragment)
       SELECT ?,json_extract(value,'$.line'),json_extract(value,'$.created_at'),json_extract(value,'$.channel'),json_extract(value,'$.fragment') FROM json_each(?) ORDER BY CAST(key AS INTEGER)`)
       .bind(taskId, JSON.stringify(lines)));
-    if (background && task.output_truncated === 1) save.push(db.prepare(`INSERT INTO background_job_truncation(job_id,through_seq)
-      SELECT ?,COALESCE(MIN(seq),1) FROM background_job_output WHERE job_id=?
-      ON CONFLICT(job_id) DO UPDATE SET through_seq=MAX(through_seq,excluded.through_seq)`).bind(taskId, taskId));
+    if (background && (task.output_truncated === 1 || task.log_truncated === 1)) save.push(db.prepare(`
+      INSERT INTO background_job_truncation(job_id,through_seq,log_through_seq)
+      SELECT ?,CASE WHEN ?=1 THEN COALESCE(MIN(CASE WHEN channel<>'log' THEN seq END),1) ELSE 0 END,
+        CASE WHEN ?=1 THEN COALESCE(MIN(CASE WHEN channel='log' THEN seq END),1) ELSE 0 END
+      FROM background_job_output WHERE job_id=?
+      ON CONFLICT(job_id) DO UPDATE SET through_seq=MAX(through_seq,excluded.through_seq),
+        log_through_seq=MAX(log_through_seq,excluded.log_through_seq)`).bind(taskId, task.output_truncated ?? 0, task.log_truncated ?? 0, taskId));
   }
   for (const row of archive.sessions.filter(({ id }) => id !== "")) {
     save.push(db.prepare("INSERT INTO project_sessions(id,project_id,title,created_at,fork_run_id,seed,working_directory) VALUES(?,?,?,?,?,?,?)")
@@ -523,17 +533,19 @@ export async function restoreProjectArchive(store: Store, userId: string, buffer
   }
   for (const row of archive.steps) {
     if (!tasks.has(row.run_id)) throw invalid();
+    const result = row.result ? parseToolArguments(row.result) : undefined;
+    const finalOutcome = result && row.deferred_contexts?.length
+      ? JSON.stringify({ result, additionalContexts: row.deferred_contexts.map(importMessage) }) : null;
     save.push(db.prepare(`INSERT INTO execution_steps(project_id,run_id,call_id,name,status,arguments,result,summary,started_at,finished_at,
-      request_id,call_index,provider_call_id,output_ref,dispatched_at,output_images) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      request_id,call_index,provider_call_id,output_ref,dispatched_at,output_images,final_outcome) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
       .bind(projectId, tasks.get(row.run_id), row.call_id, row.name, row.status === "running" ? "interrupted" : row.status,
       row.arguments, row.result, row.summary, row.started_at, row.finished_at,
       row.request_id ? replies.get(row.request_id) ?? null : null, row.call_index ?? null, row.provider_call_id ?? null,
       row.output_ref && outputIds.has(row.output_ref) ? row.output_ref : null,
       row.dispatched_at === undefined ? row.started_at : row.dispatched_at,
-      row.receipt_images?.length ? JSON.stringify(row.receipt_images.map(importReceiptImage)) : null));
+      row.receipt_images?.length ? JSON.stringify(row.receipt_images.map(importReceiptImage)) : null, finalOutcome));
     // The worker may have committed a receipt before the loop could settle its trace row.
-    const receipt = !row.finished_at && row.result ? parseToolArguments(row.result) : undefined;
-    if (receipt && receipt.status !== "pending") save.push(db.prepare(
+    if (!row.finished_at && result && result.status !== "pending") save.push(db.prepare(
       "INSERT INTO tool_receipts(run_id,call_id,result,created_at) VALUES(?,?,?,?)")
       .bind(tasks.get(row.run_id), row.call_id, row.result, row.started_at));
   }

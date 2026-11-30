@@ -19,7 +19,7 @@ import { isMcpTool } from "./mcp";
 import { skillGestures } from "./skill-gestures";
 import { skillTools } from "./extension-tools";
 import type { PresetPlugins } from "./preset-plugins";
-import { applyToolSettings, toolSettingsSnapshot } from "./tool-registry";
+import { applyToolSettings, toolSettingsSnapshot, type ToolStepConditions } from "./tool-registry";
 import { watchExecution } from "./run-execution";
 import { executeToolGroup } from "./tool-execution";
 import type { SessionChange } from "./session-journal";
@@ -189,7 +189,7 @@ export async function advanceAgent(options: {
     const result = { ...next, messages: [...next.messages.slice(0, -1), projected.message],
       ...((sent?.agent_id === leadAgentId || sent?.task_id === run.parentRunId) && typeof sent.message_id === "string" ? { parentMessageCallId: call.id } : {}) };
     if (!observe) return result;
-    const { chain, notice } = observeRepeat(next.repeatToolCall, call);
+    const { chain, notice } = observeRepeat(next.repeatToolCall, call, store.repeatTool);
     return { ...result, repeatToolCall: chain, ...(notice ? { pendingNotices: [...next.pendingNotices ?? [], notice] } : {}) };
   };
   const save = async (next: AgentState, label = "正在创作", kind?: SessionChange, reference?: string, rejectedInputs?: readonly string[]) => {
@@ -206,6 +206,29 @@ export async function advanceAgent(options: {
     state = next;
     run = await store.updateRun(run, { status: "queued", label, payload: { ...run.payload, agent: state }, leaseUntil: run.leaseUntil }, false,
       kind, reference, toolRecords, skipped, projections, rejectedInputs);
+  };
+  const finishTurn = async (content: string) => {
+    if (manualCompact || !state.step || !hooks.some(({ turnStopping }) => turnStopping)) return store.finishAgent(run, content);
+    let continued = false;
+    const closed = await store.finishAgent(run, content, async () => {
+      const execution = watchExecution(store, run, { allowQueued: true });
+      const appended: AgentMessage[] = [];
+      try {
+        for (const hook of hooks) {
+          if (!hook.turnStopping) continue;
+          execution.check();
+          await hook.turnStopping({ ...executionScope(run), turn: run.generation, step: state.step, signal: execution.signal,
+            append(content) { execution.signal.throwIfAborted(); appended.push({ role: "user", content, source: { kind: "tool-context" } }); } });
+        }
+        execution.check();
+        if (!appended.length) return true;
+        await save({ ...state, finalReply: undefined, toolConcludesTurn: undefined,
+          pendingNotices: [...state.pendingNotices ?? [], ...appended] }, "继续处理本轮");
+        continued = true;
+        return false;
+      } finally { execution.close(); }
+    });
+    return closed || continued;
   };
   const park = async (waitingFor: string[], reference?: string, limits: { waitingForInputUntil?: number; waitingForTasksUntil?: number; waitingForJob?: true; waitingForInteraction?: string } = {}) => {
     const { waitingForInputUntil, waitingForTasksUntil, waitingForJob, waitingForInteraction } = limits;
@@ -303,7 +326,7 @@ export async function advanceAgent(options: {
     run = await store.updateRun(run, { label: "恢复已收到的结果", status: "running", leaseUntil: run.leaseUntil,
       payload: { ...run.payload, agent: state } }, false, recoveredRequest.kind, recoveredRequest.id);
   }
-  if (state.finalReply !== undefined && await store.finishAgent(run, state.finalReply)) return;
+  if (state.finalReply !== undefined && await finishTurn(state.finalReply)) return;
   // A recovered draft whose boundary still has work must not close a later checkpoint.
   if (!manualCompact) state = { ...state, finalReply: undefined, finalReplyReason: undefined };
   let settledRequestId: string | undefined;
@@ -401,14 +424,10 @@ export async function advanceAgent(options: {
       let failure = error;
       const policy = request.retryPolicy ?? defaultModelRetry;
       let recovery: "direct" | "terminal" | undefined;
-      const advice = error instanceof ModelRequestError ? error.retryAfterMs : undefined;
-      const providerDelay = advice && Number.isFinite(advice) && advice > 0 ? advice : undefined;
-      const ordinaryRecovery = policy.mode === "normal" && canRetryModelError(policy, code) &&
-        (request.backoffs ?? request.attempt - 1) < policy.maxRetries && (providerDelay === undefined || providerDelay <= policy.maxDelayMs);
-      const providerFailure = error instanceof ModelRequestError || canRetryModelError(defaultModelRetry, code) ||
+      const providerFailure = error instanceof ModelRequestError || canRetryModelError(defaultModelRetry, code) || policy.codes.includes(code) ||
         ["MODEL_RESPONSE_INVALID", "MODEL_UNSUPPORTED_CONTENT", "MODEL_ERROR", "MODEL_AUTH", "MODEL_NOT_CONFIGURED", "MODEL_REFUSED"].includes(code);
       if (!execution.signal.aborted && !(error instanceof ImageBudgetError) && code !== CONTEXT_OVERFLOW &&
-          providerFailure && !ordinaryRecovery) {
+          providerFailure) {
         for (const hook of hooks) {
           if (!hook.requestError) continue;
           try {
@@ -417,7 +436,7 @@ export async function advanceAgent(options: {
             execution.check();
             if (!decision) continue;
             if (decision === "retry") recovery = "direct";
-            else if (policy.mode === "normal") {
+            else {
               recovery = "terminal";
               code = "MODEL_REQUEST_REJECTED";
               failure = new AppError(safeError(error), 502, code);
@@ -464,7 +483,7 @@ export async function advanceAgent(options: {
     state = { ...state, messages: finalReply === "" && !response.messagesReplay && !response.chatReasoning ? state.messages : [...state.messages, response], step: state.step + 1, toolIndex: 0, contextRecovery: undefined, contextOverflow: undefined, compactionBypass: undefined,
       toolConcludesTurn: undefined, pressureCompactions: undefined, finalReply, finalReplyReason: response.finishReason };
     await save(state, finalReply !== undefined ? "整理结果" : "继续创作", "model/accepted", settledRequestId);
-    if (finalReply !== undefined && !await store.finishAgent(run, finalReply))
+    if (finalReply !== undefined && !await finishTurn(finalReply))
       await save({ ...state, finalReply: undefined, finalReplyReason: undefined, waitingFor: undefined, waitingForJob: undefined, waitingForInputUntil: undefined, waitingForTasksUntil: undefined, waitingInputVersion: undefined }, "继续处理新消息");
   };
   if (retryRequest) {
@@ -509,7 +528,12 @@ export async function advanceAgent(options: {
     return;
   }
   const unseen = inputs.filter((m) => !state.seenUserIds.includes(m.id));
-  const hasImmediateInput = unseen.some((message) => message.source?.kind !== "agent-message" && message.source?.kind !== "schedule-change");
+  const hasImmediateInput = unseen.some(({ source }) => source?.kind !== "agent-message" && source?.kind !== "schedule-change" &&
+    source?.kind !== "answer_to_pending_question");
+  const includeToolContexts = () => {
+    if (state.pendingNotices?.length) state = { ...state, unadmittedInputStart: state.unadmittedInputStart ?? state.messages.length,
+      messages: [...state.messages, ...state.pendingNotices], pendingNotices: undefined };
+  };
   const includeInputs = async () => {
     state = { ...state, messages: [...state.messages, ...await userMessages(unseen)], seenUserIds: [...state.seenUserIds, ...unseen.map((m) => m.id)],
       parentMessageCallId: undefined,
@@ -629,6 +653,7 @@ export async function advanceAgent(options: {
         : toolNotStarted));
       state = projectResult(call.function.name === "control_task" && result ? acknowledgeTaskControl(settled, result, tasks) : settled, call, started);
     }
+    includeToolContexts();
     await includeInputs();
     needsCheckpoint = true;
   }
@@ -707,8 +732,7 @@ export async function advanceAgent(options: {
     await save(state, "处理本轮补充", "inbox/claimed");
     return;
   }
-  if (state.pendingNotices?.length) state = { ...state, unadmittedInputStart: state.unadmittedInputStart ?? state.messages.length,
-    messages: [...state.messages, ...state.pendingNotices], pendingNotices: undefined };
+  includeToolContexts();
   if (!hasImmediateInput && unseen.length) await includeInputs();
   const collaborators = await store.collaborators(run);
   const addresses = notices.some((task) => !task.background && notDelivered(task))
@@ -731,7 +755,7 @@ export async function advanceAgent(options: {
           }) }] }, [child]);
     }
   }
-  if (state.structuredResult) {
+  if (state.structuredResult && state.unadmittedInputStart === undefined) {
     await save({ ...state, finalReply: assistant?.content?.trim() ?? "" }, "正在创作", "tools/settled");
     return;
   }
@@ -750,7 +774,15 @@ export async function advanceAgent(options: {
     }
   }
   const scopedTasks = [...new Map([...collaborators, ...tasks].map((task) => [task.id, task])).values()];
-  let registry = createToolRegistry({ ...toolContext, externalTools: mcp?.registrations });
+  const conditions: ToolStepConditions = { available: new Map(), activated: new Map() };
+  const resolveRegistry = async () => {
+    const registry = createToolRegistry({ ...toolContext, skillDiscovery, externalTools: mcp?.registrations },
+      undefined, undefined, undefined, conditions);
+    const execution = watchExecution(store, run);
+    try { await registry.resolveActivation(execution.signal); execution.check(); return registry; }
+    finally { execution.close(); }
+  };
+  let registry = await resolveRegistry();
   let availableTools = registry.schemas();
   const sections = projectContextSections(currentProject, run, files, scopedTasks, settings);
   const depth = store.delegationDepth(run), maximum = store.maxDelegationDepth;
@@ -831,7 +863,8 @@ export async function advanceAgent(options: {
     const current = await discoverSkills();
     if (current !== skillDiscovery) {
       skillDiscovery = current;
-      registry = createToolRegistry({ ...toolContext, skillDiscovery, externalTools: mcp?.registrations });
+      for (const entry of skillTools) conditions.available.delete(entry);
+      registry = await resolveRegistry();
       availableTools = registry.schemas();
     }
   }

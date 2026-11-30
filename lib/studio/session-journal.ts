@@ -1,6 +1,6 @@
 import type { AgentMessage, AgentState } from "./types";
 
-export type SessionChange = "checkpoint" | "model/request" | "model/accepted" | "context/pruned" | "context/compacted" | "context/unchanged" | "tools/settled" | "inbox/claimed" | "tasks/waiting";
+export type SessionChange = "checkpoint" | "model/request" | "model/accepted" | "context/pruned" | "context/compacted" | "context/unchanged" | "tools/settled" | "inbox/claimed" | "tasks/waiting" | "delegation/seed";
 type Fields = Omit<AgentState, "messages">;
 export interface SessionPatch {
   fields?: Partial<Fields>;

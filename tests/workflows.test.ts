@@ -8,6 +8,7 @@ import { tool } from "../lib/studio/file-tools";
 import type { AgentFunction } from "../lib/studio/providers";
 import { projectArchive, restoreProjectArchive } from "../lib/studio/project-archive";
 import { Store } from "../lib/studio/store";
+import { streamWorkspace } from "../lib/studio/workspace-feed";
 import { DEFAULT_SETTINGS, type AgentMessage, type Project } from "../lib/studio/types";
 import { SQLiteDatabase } from "../server/storage";
 import { POST } from "../app/api/studio/[...path]/route";
@@ -134,8 +135,11 @@ const questions = [{
 }, { id: "optional", question: "还有备注吗？" }];
 const answer = { action: "answer" as const, answers: [{ id: "style", selected: ["线稿", "柔光"], custom: "保留留白" }, { id: "optional", selected: [] }] };
 
-test("blocking question parks without a lease, then passes selected labels, free text and explicit skip once", async () => {
+test("blocking question with a connected workspace parks without a lease and settles once", async (t) => {
   const store = fixture(), project = await store.createProject("alice", {}), scope = { projectId: project.id };
+  const feed = streamWorkspace(new Request("http://127.0.0.1/events"), store, project.id, "alice").body!.getReader();
+  t.after(() => feed.cancel());
+  assert.equal((await feed.read()).done, false);
   await store.acceptChatAtStep(project.id, user("请先问我选择"));
   await drive(store, project, async (_system, _messages, tools) => {
     assert.ok(!Object.hasOwn(tools.find(({ function: fn }) => fn.name === "ask_user_question")!.function.parameters.properties as object, "timeout"));
@@ -263,12 +267,13 @@ test("available timed answers can hold the foreground wait until reply", async (
   });
 });
 
-test("normal chat and interaction endpoints support /plan, /goal and JSON answer receipts", async () => {
+test("normal chat and interaction endpoints support /plan, /goal and JSON answer receipts", async (t) => {
   const store = fixture(), project = await store.createProject("alice", {});
   const encryptionSecret = "test-encryption-secret-32characters";
   await store.saveSettings("alice", { textApiKey: "fixture" }, encryptionSecret);
   configureRuntime({ database: store.db, media: { async get() { return null; }, async put() { assert.fail("unexpected media write"); } },
     userId: "alice", workerSecret: "fixture", encryptionSecret });
+  t.after(store.workflow.attachQuestionAnswerer({ projectId: project.id }));
   const post = (suffix: string[], body: unknown) => {
     const path = ["projects", project.id, ...suffix];
     return POST(new Request("http://127.0.0.1/api/studio/" + path.join("/"), {

@@ -11,7 +11,7 @@ type Scope = { projectId: string; sessionId?: string };
 type Entry<T> = { seq: number; value: T; run_id: string | null };
 type PlanState = { active: boolean; entered: boolean };
 type Armed = { goalId: string; after: number };
-type Selections = { armed: Map<string, Armed>; plan: Map<string, boolean>; commands: Map<string, Promise<string>>; grants: Set<string> };
+type Selections = { armed: Map<string, Armed>; plan: Map<string, boolean>; commands: Map<string, Promise<string>>; grants: Set<string>; questionAnswerers: Map<string, number> };
 const perDatabase = new WeakMap<Database, Selections>();
 const key = (scope: Scope) => scope.projectId + ":" + (scope.sessionId ?? "");
 const params = (scope: Scope) => [scope.projectId, scope.sessionId ?? ""];
@@ -35,8 +35,22 @@ export class SessionWorkflows {
     goalRoundLimit.parse(maxGoalRounds);
     goalRoundLimit.parse(blockedAfterRounds);
     if (questionTimeout !== undefined) questionWaitSeconds.parse(questionTimeout);
-    this.selections = perDatabase.get(db) ?? { armed: new Map(), plan: new Map(), commands: new Map(), grants: new Set() };
+    this.selections = perDatabase.get(db) ?? { armed: new Map(), plan: new Map(), commands: new Map(), grants: new Set(), questionAnswerers: new Map() };
     perDatabase.set(db, this.selections);
+  }
+
+  attachQuestionAnswerer(scope: Scope) {
+    const answerers = this.selections.questionAnswerers;
+    const id = key(scope);
+    answerers.set(id, (answerers.get(id) ?? 0) + 1);
+    let attached = true;
+    return () => {
+      if (!attached) return;
+      attached = false;
+      const count = answerers.get(id) ?? 0;
+      if (count > 1) answerers.set(id, count - 1);
+      else answerers.delete(id);
+    };
   }
 
   private latest<T>(scope: Scope, kind: string, owner = "lead"): Entry<T> | undefined {
@@ -371,6 +385,9 @@ export class SessionWorkflows {
 
   async requestInteraction(run: Run, callId: string, kind: Interaction["kind"], data: Pick<Interaction, "questions" | "plan" | "toolName">, deadline?: number, autoReject = false) {
     if (run.parentRunId && kind !== "approval") throw new AppError("请把需要用户决定的问题交给主智能体", 403, "DELEGATED_CALLER");
+    if (kind === "question" && deadline === undefined && !this.findInteraction(run.id, callId) &&
+        !this.selections.questionAnswerers.has(key(run)))
+      throw new AppError("当前没有可接收问题的客户端", 409, "NO_PROVIDER");
     const id = crypto.randomUUID();
     await this.db.prepare(`INSERT INTO studio_interactions(id,project_id,session_id,run_id,generation,call_id,kind,state,data,deadline)
       SELECT ?,?,?,?,?,?,?,?,?,? WHERE ${writableRun} ON CONFLICT(run_id,call_id) DO NOTHING`)
@@ -408,10 +425,11 @@ export class SessionWorkflows {
     if (row.state !== "waiting" && row.state !== "pending") throw new AppError("问题已经结算", 409, "INTERACTION_SETTLED");
     if (decision.action === "answer") {
       const byId = new Map(decision.answers.map((answer) => [answer.id, answer]));
+      const lateQuestion = item.kind === "question" && item.state === "pending";
       const legal = byId.size === decision.answers.length && byId.size === item.questions.length && decision.answers.every(({ id, selected }) => {
         const question = item.questions.find((question) => question.id === id);
-        return question && (question.multi_select || selected.length <= 1) && new Set(selected).size === selected.length &&
-          selected.every((label) => question.options?.some((option) => option.label === label));
+        return question && (lateQuestion || ((question.multi_select || selected.length <= 1) && new Set(selected).size === selected.length &&
+          selected.every((label) => question.options?.some((option) => option.label === label))));
       });
       if (!legal || item.kind !== "question" && (!decision.answers[0]?.selected.length || decision.answers.length !== 1))
         throw new AppError("回答和问题选项不匹配", 400, "INTERACTION_ANSWER_INVALID");
@@ -450,7 +468,7 @@ export class SessionWorkflows {
         .bind(messageId, ...params(scope), "已回答智能体的问题", current.id, timestamp),
       this.db.prepare("UPDATE agent_inbox SET content=?,source=? WHERE project_id=? AND id=? AND changes()=1")
         .bind(content, JSON.stringify(source), scope.projectId, messageId),
-      this.db.prepare("UPDATE runs SET input_version=input_version+1,next_attempt_at=0 WHERE id=? AND changes()=1")
+      this.db.prepare("UPDATE runs SET next_attempt_at=0 WHERE id=? AND changes()=1")
         .bind(current.id),
       this.messageEvent(scope.projectId, messageId, timestamp),
     ];

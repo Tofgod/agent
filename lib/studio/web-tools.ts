@@ -28,6 +28,7 @@ function webTool(schema: ReturnType<typeof tool>, label: string, timeoutMs: numb
     name: schema.function.name,
     schema,
     available: ({ settings }) => settings.webSearchEnabled,
+    canDispatch: ({ settings }) => settings.webSearchEnabled,
     label, timeoutMs,
     async execute({ store, run, settings, signal }, callId, args) {
       return { result: await executeWebTool(store, run, callId, schema.function.name, args, settings, signal) };

@@ -13,6 +13,7 @@ const checkpointNames: Record<string, string> = {
   "tools/settled": "工具回执已保存", "context/pruned": "已裁剪上下文",
   "context/compacted": "已压缩上下文", "context/unchanged": "沿用原上下文",
   "inbox/claimed": "已接收补充输入", "tasks/waiting": "等待任务", checkpoint: "运行检查点",
+  "delegation/seed": "已继承对话历史",
 };
 const statusNames: Record<string, string> = {
   started: "生成中", running: "运行中", completed: "完成", done: "完成",

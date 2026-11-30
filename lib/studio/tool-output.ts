@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { z } from "zod";
 import { estimateMessageTokens } from "./context-tokens";
 import type { AgentImage, AgentMessage, AgentToolCall } from "./types";
 import { parseToolArguments } from "./tool-history";
@@ -71,19 +72,40 @@ export function projectToolOutput(message: AgentMessage, priceImage: ImageTokenP
   return { message: bounded, record: { content, images, reference } satisfies ToolOutputRecord };
 }
 
-export function observeRepeat(previous: { key: string; count: number } | undefined, call: AgentToolCall) {
+const repeatToolSettings = z.strictObject({
+  thresholds: z.array(z.number().int().min(2)).nonempty().refine((values) => new Set(values).size === values.length,
+    "重复调用提醒的阈值不能重复").default([3, 5, 8]),
+  include: z.array(z.string()).default([]),
+  exclude: z.array(z.string()).default([]),
+  argumentsPreviewChars: z.number().int().positive().default(500),
+});
+export type RepeatToolConfig = z.input<typeof repeatToolSettings>;
+
+export function repeatToolPolicy(config: RepeatToolConfig = {}) {
+  const settings = repeatToolSettings.parse(config);
+  const patterns = (values: string[]) => values.map((value) => {
+    const escaped = value.replace(/[|\\{}()[\]^$+?.]/g, String.raw`\$&`);
+    return new RegExp("^" + escaped.replaceAll("*", ".*") + "$");
+  });
+  const include = patterns(settings.include), exclude = patterns(settings.exclude);
+  return { thresholdSet: new Set(settings.thresholds), first: Math.min(...settings.thresholds), preview: settings.argumentsPreviewChars,
+    tracks: (name: string) => (!include.length || include.some((pattern) => pattern.test(name))) && !exclude.some((pattern) => pattern.test(name)) };
+}
+
+export function observeRepeat(previous: { key: string; count: number } | undefined, call: AgentToolCall, policy: ReturnType<typeof repeatToolPolicy>) {
+  const tool = call.function.name;
+  if (!policy.tracks(tool)) return { chain: previous };
   let args: unknown = call.function.arguments;
   try { args = args ? JSON.parse(String(args)) : {}; } catch {}
   const canonical = JSON.stringify(args, (_key, value) => value && typeof value === "object" && !Array.isArray(value)
     ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, value[key]])) : value);
-  const tool = call.function.name;
   const key = createHash("sha256").update(JSON.stringify([tool, canonical])).digest("hex");
   const count = previous?.key === key ? previous.count + 1 : 1;
   let notice: AgentMessage | undefined;
-  if ([3, 5, 8].includes(count)) notice = {
+  if (policy.thresholdSet.has(count)) notice = {
     role: "user", source: { kind: "repeat-tool-reminder", tool, count },
-    content: count === 3 ? "你正在用相同参数重复调用同一工具。请检查已有结果，需要继续时换一种方法或参数。" :
-      `工具 ${tool} 已连续用同一组参数调用 ${count} 次。参数 ${canonical.slice(0, 500)}${canonical.length > 500 ? "…" : ""}。请检查最新结果，改用其他操作、参数，或在已有足够信息时结束本轮。`,
+    content: count === policy.first ? "你正在用相同参数重复调用同一工具。请检查已有结果，需要继续时换一种方法或参数。" :
+      `工具 ${tool} 已连续用同一组参数调用 ${count} 次。参数 ${canonical.slice(0, policy.preview)}${canonical.length > policy.preview ? "…" : ""}。请检查最新结果，改用其他操作、参数，或在已有足够信息时结束本轮。`,
   };
   return { chain: { key, count }, notice };
 }
