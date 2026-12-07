@@ -1,21 +1,14 @@
 import { useEffect, useState } from "react";
-import { ChevronDown, ChevronRight, FileDiff, LoaderCircle, X } from "lucide-react";
+import { ChevronRight, LoaderCircle, X } from "lucide-react";
 import type { FileComparison, FileDiffHunk, TurnFileChange } from "@/lib/studio/types";
 import { api } from "./settings";
 
-export function TurnChanges({ changes, onOpen }: { changes: TurnFileChange[]; onOpen: (file: TurnFileChange) => void }) {
-  const item = (file: TurnFileChange) => (
-    <button className="turn-change-link" key={file.id} title={file.path} onClick={() => onOpen(file)}>
-      <span>{file.path.split("/").pop()}</span><ChevronRight size={12}/>
-    </button>
-  );
-  return <div className="turn-changes">
-    {changes.length === 1
-      ? <div className="turn-change-label"><FileDiff size={14}/><span>本轮改动</span>{item(changes[0])}</div>
-      : <details>
-        <summary className="turn-change-label"><FileDiff size={14}/><span>本轮改动 · {changes.length} 个文件</span><ChevronDown size={12}/></summary>
-        <div className="turn-change-list">{changes.map(item)}</div>
-      </details>}
+export type TurnChangeListProps = { changes: TurnFileChange[]; onOpen: (file: TurnFileChange) => void };
+export function TurnChangeList({ changes, onOpen }: TurnChangeListProps) {
+  return <div className="turn-change-list">
+    {changes.map((file) => <button type="button" className="turn-change-link" key={file.id} title={file.path} onClick={() => onOpen(file)}>
+      <span>{file.path.split("/").pop()}</span><ChevronRight size={12} aria-hidden="true"/>
+    </button>)}
   </div>;
 }
 

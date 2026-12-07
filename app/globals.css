@@ -87,8 +87,9 @@ textarea { resize:vertical; }
 .message-files button:enabled:hover { background:var(--hover); }
 .message-files button svg:last-child { color:#929292; margin-left:4px; }
 .composer-wrap { padding:12px 32px 24px; width:100%; max-width:810px; align-self:center; }
-.composer { border:1px solid #dedede; border-radius:20px; padding:14px 15px 10px; background:#fff; box-shadow:0 2px 8px #00000005; }
-.composer:focus-within { border-color:#b7b7b7; }
+.composer { border:1px solid #d5d5d5; border-radius:17px; padding:15px 15px 10px; background:#fff; box-shadow:0 2px 5px #00000009,0 8px 22px -5px #00000021; transition:border-color .16s ease,box-shadow .16s ease; }
+@media (hover:hover) { .composer:hover { border-color:#c2c2c2; box-shadow:0 2px 5px #0000000b,0 10px 25px -5px #00000028; } }
+.composer:focus-within { border-color:#969696; box-shadow:0 2px 6px #0000000d,0 10px 26px -5px #0000002e; }
 .composer textarea { display:block; resize:none; width:100%; border:0; padding:0 4px; background:transparent; outline:none; font-size:15px; line-height:1.7; min-height:56px; max-height:190px; overflow-y:auto; }
 .composer textarea::placeholder { color:#929292; }
 .composer-tools { display:flex; align-items:center; margin-top:8px; }
@@ -119,17 +120,20 @@ textarea { resize:vertical; }
 .attachment-pill:hover:not(:disabled) { border-color:#aaa; color:#111; }
 .attachment-pill span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
 .attachment-pill svg { flex:none; }
-.turn-changes { margin-top:9px; color:#5e5e5e; font-size:13px; }
-.turn-change-label,.turn-change-link { display:inline-flex; align-items:center; gap:6px; min-width:0; }
-.turn-change-label { max-width:100%; }
-.turn-change-label svg,.turn-change-link svg { flex:none; }
-.turn-change-label > span { flex:none; }
-.turn-change-label:is(summary) { cursor:pointer; list-style:none; }
-.turn-change-label::-webkit-details-marker { display:none; }
-.turn-change-link { max-width:100%; padding:2px 4px; border-radius:4px; color:#343434; text-align:left; }
+.turn-records { margin-top:6px; font-size:13px; line-height:1.5; }
+.turn-record-toggles { display:flex; flex-wrap:wrap; align-items:center; gap:2px 16px; }
+.turn-record-toggle { display:inline-flex; align-items:center; gap:5px; min-height:26px; max-width:100%; padding:2px 0; border-radius:4px; color:#606060; text-align:start; }
+.turn-record-toggle svg,.turn-change-link svg { flex:none; }
+.turn-record-toggle:hover,.turn-record-toggle[aria-expanded="true"] { color:#171717; }
+.turn-record-toggle:focus-visible { outline:2px solid currentColor; outline-offset:2px; }
+.turn-record-count { color:#707070; font-variant-numeric:tabular-nums; }
+.turn-record-toggle[aria-expanded="true"] .turn-record-chevron { transform:rotate(90deg); }
+.turn-record-panel { min-width:0; margin:4px 0 8px; padding-inline-start:12px; border-inline-start:1px solid #e6e6e6; }
+.turn-record-panel .execution-row { margin:4px 0; }
+.turn-change-link { display:inline-flex; align-items:center; gap:6px; min-width:0; max-width:100%; padding:2px 4px; border-radius:4px; color:#343434; text-align:left; }
 .turn-change-link span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.turn-change-list { display:flex; flex-direction:column; align-items:flex-start; max-height:155px; overflow:auto; margin:4px 0 0 16px; }
-.turn-change-link:hover,.turn-change-label:is(summary):hover { color:#111; }
+.turn-change-list { display:flex; flex-direction:column; align-items:flex-start; max-height:155px; overflow:auto; }
+.turn-change-link:hover { color:#111; }
 .turn-change-link:hover span { text-decoration:underline; text-underline-offset:2px; }
 .comparison-versions { margin-left:6px; color:#616161; font-size:12px; white-space:nowrap; }
 .comparison-path { padding:8px 14px; border-bottom:1px solid #eee; color:#626262; font-size:12px; overflow-wrap:anywhere; }
@@ -285,8 +289,6 @@ dd { margin:0; color:#5f5f5f; }
 .message-author{font-weight:600;color:#151515}
 .message-files button{border-color:#d7d7d7;box-shadow:0 2px 5px #00000004}
 .composer-wrap{padding-bottom:24px}
-.composer{border-color:#d0d0d0;border-radius:17px;box-shadow:0 6px 25px #00000009,0 1px 3px #00000003;padding-top:15px}
-.composer:focus-within{border-color:#808080;box-shadow:0 6px 25px #0000000b}
 .file-toolbar{height:50px;min-height:50px;padding-left:19px}
 .file-name{height:50px;line-height:48px;border-bottom:2px solid #191919;padding:0 2px;font-weight:500}
 .file-bottom{padding:12px 18px;border-top:1px solid #e7e7e7}

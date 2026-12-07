@@ -198,10 +198,14 @@ test("deliveries precede visible background work and terminal jobs share a colla
   const tasks = statuses.map<typeof parent>((status) => ({ ...parent, parentRunId: parent.id, id: "job-" + status, background: true, status }));
   const html = renderToStaticMarkup(createElement(AssistantTurn, { run: parent, runs: [parent, ...tasks],
     content: "本轮答复", turnFiles: createElement("button", null, "本轮交付"), control: () => {},
+    fileChanges: { changes: [{ id: "file", path: "/01_创作/剧本.md", previousPath: null, beforeVersion: null, afterVersion: 1 }], onOpen: () => {} },
     steps: [], replies: [], count: 0, files: [], onOpen: () => {} }));
   assert.ok(html.indexOf("本轮答复") < html.indexOf("本轮交付"));
   assert.ok(html.indexOf("本轮交付") < html.indexOf('data-background-task="job-queued"'));
   for (const task of tasks.slice(0, 4)) assert.ok(html.includes('data-background-task="' + task.id + '"'));
   for (const task of tasks.slice(4)) assert.ok(!html.includes('data-background-task="' + task.id + '"'));
   assert.match(html, /aria-expanded="false"[^>]*>[\s\S]*?后台任务记录[\s\S]*?3 项 · 1 项失败/);
+  assert.ok(html.indexOf('data-background-task="job-paused"') < html.indexOf('class="turn-record-toggles"'));
+  assert.match(html, /后台任务记录[\s\S]*?<\/button><button[^>]+aria-expanded="false"[^>]*>[\s\S]*?本轮改动[\s\S]*?1 个文件/);
+  assert.doesNotMatch(html, /class="turn-change-link"/);
 });

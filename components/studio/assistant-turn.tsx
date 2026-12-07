@@ -1,4 +1,5 @@
 import { JobOutput } from "./job-output";
+import { TurnChangeList, type TurnChangeListProps } from "./turn-changes";
 import { memo, useEffect, useId, useMemo, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -163,22 +164,38 @@ function BackgroundTask({ run, files, onOpen, control }: {
       (run.sessionId ? "?session=" + encodeURIComponent(run.sessionId) : "")}/>}
   </div>;
 }
-function TurnBackgroundTasks({ tasks, files, onOpen, control }: {
-  tasks: Run[]; files: Artifact[]; onOpen: (id: string) => void; control?: (run: Run, action: Action) => void;
+function RecordToggle({ label, count, panel, expanded, onToggle }: {
+  label: string; count: string; panel: string; expanded: boolean; onToggle: () => void;
 }) {
-  const [expanded, setExpanded] = useState(false);
-  const panel = useId();
+  return <button type="button" className="turn-record-toggle" id={panel + "-toggle"} aria-expanded={expanded} aria-controls={panel} onClick={onToggle}>
+    <ListCollapse size={14} aria-hidden="true"/><span>{label}</span><span className="turn-record-count">{count}</span>
+    <ChevronRight size={12} className="turn-record-chevron" aria-hidden="true"/>
+  </button>;
+}
+function TurnRecords({ tasks, files, onOpen, control, fileChanges }: {
+  tasks: Run[]; files: Artifact[]; onOpen: (id: string) => void; control?: (run: Run, action: Action) => void; fileChanges?: TurnChangeListProps;
+}) {
+  const [jobsOpen, setJobsOpen] = useState(false), [changesOpen, setChangesOpen] = useState(false);
+  const jobsPanel = useId(), changesPanel = useId();
   const visible = tasks.filter((task) => isActiveRun(task) || task.status === "paused");
   const finished = tasks.filter((task) => task.status === "done" || task.status === "failed" || task.status === "cancelled");
   const failures = finished.filter((task) => task.status === "failed").length;
   const row = (task: Run) => <BackgroundTask key={task.id} run={task} files={files} onOpen={onOpen} control={control}/>;
   return <>
     {visible.map(row)}
-    {finished.length > 0 && <div className="background-history">
-      <button type="button" className="assistant-process-toggle" aria-expanded={expanded} aria-controls={panel} onClick={() => setExpanded(!expanded)}>
-        <ListCollapse size={14}/><span>后台任务记录</span><span className="assistant-process-count">{finished.length} 项{failures > 0 && " · " + failures + " 项失败"}</span><ChevronRight size={12} className="tool-chevron"/>
-      </button>
-      <div id={panel} hidden={!expanded} className="assistant-process-steps">{expanded && finished.map(row)}</div>
+    {(finished.length > 0 || fileChanges) && <div className="turn-records">
+      <div className="turn-record-toggles">
+        {finished.length > 0 && <RecordToggle label="后台任务记录" count={finished.length + " 项" + (failures ? " · " + failures + " 项失败" : "")}
+          panel={jobsPanel} expanded={jobsOpen} onToggle={() => setJobsOpen(!jobsOpen)}/>}
+        {fileChanges && <RecordToggle label="本轮改动" count={fileChanges.changes.length + " 个文件"}
+          panel={changesPanel} expanded={changesOpen} onToggle={() => setChangesOpen(!changesOpen)}/>}
+      </div>
+      {finished.length > 0 && <div className="turn-record-panel" id={jobsPanel} role="group" aria-labelledby={jobsPanel + "-toggle"} hidden={!jobsOpen}>
+        {jobsOpen && finished.map(row)}
+      </div>}
+      {fileChanges && <div className="turn-record-panel" id={changesPanel} role="group" aria-labelledby={changesPanel + "-toggle"} hidden={!changesOpen}>
+        {changesOpen && <TurnChangeList {...fileChanges}/>}
+      </div>}
     </div>}
   </>;
 }
@@ -202,9 +219,9 @@ function AssistantProcess({ steps, running, children }: { steps: ExecutionStep[]
 }
 
 // Mirrors the reference's independent assistant-step and tool nodes instead of replacing one turn-wide text buffer.
-export function AssistantTurn({ run, content, turnFiles, control, controlBackground, runs, steps, replies, count, files, onOpen, nodes: selectedNodes, showStatus = true, showHistory = true, onHistory, questions, onAnswerQuestion }: {
+export function AssistantTurn({ run, content, turnFiles, fileChanges, control, controlBackground, runs, steps, replies, count, files, onOpen, nodes: selectedNodes, showStatus = true, showHistory = true, onHistory, questions, onAnswerQuestion }: {
   run?: Run; content: string; control: (action: Action) => void; controlBackground?: (run: Run, action: Action) => void; runs: Run[]; steps: ExecutionStep[]; replies: AssistantReply[]; count: number; files: Artifact[]; onOpen: (id: string) => void;
-  turnFiles?: React.ReactNode; nodes?: ConversationNode[]; showStatus?: boolean; showHistory?: boolean; onHistory?: (steps: ExecutionStep[]) => void;
+  turnFiles?: React.ReactNode; fileChanges?: TurnChangeListProps; nodes?: ConversationNode[]; showStatus?: boolean; showHistory?: boolean; onHistory?: (steps: ExecutionStep[]) => void;
   questions?: Interaction[]; onAnswerQuestion?: (id: string) => void;
 }) {
   const [extra, setExtra] = useState<ExecutionStep[]>([]), [loading, setLoading] = useState(false), [loadError, setLoadError] = useState(""), [clock, setClock] = useState(Date.now);
@@ -277,7 +294,7 @@ export function AssistantTurn({ run, content, turnFiles, control, controlBackgro
         </span>}
       </div>)}
     </details>)}
-    {showStatus && <TurnBackgroundTasks tasks={children.filter((item) => item.background)} files={files} onOpen={onOpen} control={controlBackground}/>}
+    {showStatus && <TurnRecords tasks={children.filter((item) => item.background)} files={files} onOpen={onOpen} control={controlBackground} fileChanges={fileChanges}/>}
     {showStatus && run?.payload.cancellation?.detail && <p className="task-status-detail">{run.payload.cancellation.detail}</p>}
     {showStatus && errors.map((item) => <p className="task-status-detail" key={item.id}>{item.id !== run?.id ? roleName(item) + "：" : ""}{readableError(item.error!)}</p>)}
     {showStatus && run?.status === "failed" && !run.payload.imported && !run.payload.inherited && <button className="history-more" onClick={() => control(run.payload.submissionUnknown ? "resubmit" : "resume")}>{run.payload.submissionUnknown ? "核对后重新提交" : "重试"}</button>}

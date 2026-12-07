@@ -16,7 +16,7 @@ import { MessageActions } from "./message-actions";
 import { emptyChatDraft, useChatDraft, type ChatDraft } from "./chat-drafts";
 import { mergeChatEchoes, showsInTranscript, useChatEchoes } from "./chat-echoes";
 import { useChatScroll } from "./chat-scroll";
-import { TurnChanges, TurnComparison } from "./turn-changes";
+import { TurnComparison } from "./turn-changes";
 import { ChatQueue } from "./chat-queue";
 import { Modal } from "./modal";
 import type { SkillEntry } from "@/lib/studio/skills";
@@ -824,7 +824,6 @@ export default function Studio() {
           <PopoverClose className="conversation-popover-action" disabled={!currentSnapshot} onClick={() => { window.location.href = "/api/studio/projects/" + projectId + "/export?format=archive"; }}>下载项目归档</PopoverClose>
           <PopoverClose className="conversation-popover-action" disabled={!currentSnapshot} onClick={() => { window.location.href = "/api/studio/projects/" + projectId + "/export"; }}>下载项目文本</PopoverClose>
           </details>
-          {!archived && <PopoverClose className="conversation-popover-action" disabled={!currentSnapshot || sending} onClick={() => void sendShortcut("将项目视频素材合成 MP4。")}>合成 MP4</PopoverClose>}
           <PopoverClose className="conversation-popover-action" disabled={!currentSnapshot || sending} onClick={() => void archiveProject()}>{projectArchived ? "恢复项目" : "归档项目"}</PopoverClose>
           <PopoverClose className="conversation-popover-action" disabled={importing} onClick={() => importInput.current?.click()}>{importing ? "正在导入" : "导入项目归档"}</PopoverClose>
         </HeaderPopover>
@@ -865,6 +864,7 @@ export default function Studio() {
           {message.role === "assistant" && <div className="message-author">{agentName[message.agent || "main"]}</div>}
           <div className={message.role === "user" ? "user-message-bubble" : undefined}>
           {message.role === "assistant" ? <AssistantTurn run={run} turnFiles={turnFiles} content={last ? message.content : ""}
+            fileChanges={run && changes?.length ? { changes, onOpen: (change) => openChange(run.id, change) } : undefined}
             runs={snapshot.runs} steps={allSteps} replies={snapshot.replies || []} nodes={nodes} showStatus={last} showHistory={first}
             questions={archived ? undefined : questions} onAnswerQuestion={showQuestion}
             onHistory={(steps) => setHistorySteps((old) => [...old, ...steps])} count={snapshot.stepCounts?.[message.runId || ""] || 0} files={snapshot.artifacts} onOpen={openFile}
@@ -890,7 +890,6 @@ export default function Studio() {
               </div>}
             </>}
           {message.role === "user" && turnFiles}
-          {run && !!changes?.length && <TurnChanges changes={changes} onOpen={(change) => openChange(run.id, change)}/>}
           {message.role === "assistant" && last && (!run || !isActiveRun(run)) && <div className="assistant-message-footer">
             {message.content.trim() && <MessageActions content={message.content} onError={() => setNotice("复制失败，请重试。")}/>}
             {!archived && run?.canFork && <button type="button" className="conversation-fork-button" disabled={creatingSession}
