@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { api } from "./settings";
 import { Modal } from "./modal";
+import { FileLabel } from "./file-label";
 import type { Artifact } from "@/lib/studio/types";
 import { PROJECT_FOLDERS } from "@/lib/studio/project-layout";
 type Node = { name: string; path: string; children: Map<string, Node>; file?: Artifact };
@@ -66,20 +67,27 @@ export function ProjectFiles({ projectId, projectTitle, files, selected, folders
   }
   for (const folder of PROJECT_FOLDERS) insert(folder.path);
   for (const file of files) insert(file.path, file);
-  function render(node: Node, depth: number): React.ReactNode {
+  function renderChildren(parent: Node, depth: number) {
+    const nodes = [...parent.children.values()].sort((a, b) => a.name.localeCompare(b.name, "zh-CN"));
+    const prefixes = nodes.map((node) => node.file && node.name.match(/^[^_\s·-]{3,}[_\s·-]/u)?.[0]);
+    const counts = new Map<string, number>();
+    for (const prefix of prefixes) if (prefix) counts.set(prefix, (counts.get(prefix) ?? 0) + 1);
+    return nodes.map((node, index) => render(node, depth, (counts.get(prefixes[index] ?? "") ?? 0) > 1));
+  }
+  function render(node: Node, depth: number, sharedPrefix: boolean): React.ReactNode {
     if (node.file) {
       const f = node.file;
       const Icon = f.kind === "image" ? ImageIcon : f.kind === "video" || f.kind === "final" ? Film : f.kind === "audio" ? Music2 :
         f.kind === "characters" ? Users : f.kind === "storyboard" ? Clapperboard : FileText;
       return <div className="project-file-entry" key={f.id} onContextMenu={readOnly ? undefined : (event) => { event.preventDefault(); setMenu(f.id); }}>
-        <button title={projectTitle + node.path} className={"file-row " + (f.id === selected ? "selected" : "")}
+        <button title={projectTitle + node.path} aria-label={node.name} className={"file-row " + (f.id === selected ? "selected" : "")}
         aria-current={f.id === selected ? "true" : undefined}
         draggable={f.status === "ready"} onDragStart={(event) => {
           event.dataTransfer.setData(projectFileDragType, JSON.stringify({ projectId: f.projectId, fileId: f.id }));
           event.dataTransfer.effectAllowed = "copy";
         }}
-        style={{ paddingLeft: 20 + depth * 12 }} onClick={() => open(f.id)}>
-        <Icon size={14} strokeWidth={1.6}/><span>{node.name}</span>
+        style={{ paddingLeft: 10 + depth * 10 }} onClick={() => open(f.id)}>
+        <Icon size={14} strokeWidth={1.6}/><FileLabel name={node.name} sharedPrefix={sharedPrefix}/>
         {f.status === "generating" && <LoaderCircle size={12} className="spinning"/>}
         {f.status === "stale" && <span className="file-stale" title="需要更新">·</span>}
         </button>
@@ -101,10 +109,10 @@ export function ProjectFiles({ projectId, projectTitle, files, selected, folders
       {expanded ? <ChevronDown size={12}/> : <ChevronRight size={12}/>}<Folder size={14} strokeWidth={1.6}/><span>{node.name}</span>
     </button>{!readOnly && <button type="button" className="file-row-action icon-button" title="新建文档"
       aria-label={"在" + node.name + "中新建文档"} onClick={() => begin({ kind: "create", folder: node.path })}><Plus size={15}/></button>}
-    </div>{expanded && [...node.children.values()].sort((a, b) => a.name.localeCompare(b.name, "zh-CN")).map((child) => render(child, depth + 1))}</div>;
+    </div>{expanded && renderChildren(node, depth + 1)}</div>;
   }
   return <>
-    <div className="project-files" aria-label={projectTitle + "的文件"}>{[...root.children.values()].sort((a, b) => a.name.localeCompare(b.name, "zh-CN")).map((node) => render(node, 0))}</div>
+    <div className="project-files" aria-label={projectTitle + "的文件"}>{renderChildren(root, 0)}</div>
     {action && <Modal title={action.kind === "create" ? "新建文档" : action.kind === "rename" ? "重命名文件" : "删除文件"} compact
       onClose={() => { if (!busy) setAction(undefined); }}>
       <form className="conversation-rename" onSubmit={(event) => void submit(event)}>

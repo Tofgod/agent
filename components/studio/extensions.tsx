@@ -52,8 +52,8 @@ function Feedback({ error }: { error: string }) {
   return error ? <p className="extension-error" role="alert">{error}</p> : null;
 }
 
-function ItemList({ loading, empty, children, title, onNew, actions }: {
-  loading?: boolean; empty: boolean; title: string; onNew?: () => void; children?: ReactNode; actions?: ReactNode;
+function ItemList({ loading, empty, children, title, onNew, actions, toolbar }: {
+  loading?: boolean; empty: boolean; title: string; onNew?: () => void; children?: ReactNode; actions?: ReactNode; toolbar?: ReactNode;
 }) {
   return <>
     <div className="extension-heading">
@@ -63,6 +63,7 @@ function ItemList({ loading, empty, children, title, onNew, actions }: {
         {onNew && <button type="button" className="button" onClick={onNew}><Plus size={14}/>新建</button>}
       </div>}
     </div>
+    {toolbar}
     {loading ? <p className="extension-muted" role="status">载入中…</p> : empty ? <p className="extension-muted">暂无记录</p> : <ul className="extension-list">{children}</ul>}
   </>;
 }
@@ -133,7 +134,8 @@ function SkillFiles({ endpoint, file, onSelect, children }: { endpoint: string; 
 function SkillsPanel({ endpoint, session, readOnly, initial }: { endpoint: string; session: string; readOnly: boolean; initial?: SkillEntry }) {
   const remote = useItems<SkillEntry>(endpoint + "/skills" + scopeQuery(session), "/api/studio" + endpoint + "/skills/watch" + scopeQuery(session), true);
   const [edit, setEdit] = useState<{ name?: string; scope: SkillEntry["scope"]; text: string } | null>(null);
-  const [scope, setScope] = useState<ManagedSkillScope>("global");
+  const [importScope, setImportScope] = useState<ManagedSkillScope | null>(null);
+  const directoryInput = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState("");
   const show = async (item: SkillEntry) => {
     const { text } = await api<{ text: string }>(endpoint + "/skills/" + item.scope + "/" + item.name + scopeQuery(session));
@@ -166,24 +168,27 @@ function SkillsPanel({ endpoint, session, readOnly, initial }: { endpoint: strin
   return <div className="extension-panel">
     <ItemList title="技能" loading={remote.items === null && !remote.error} empty={!remote.items?.length}
       onNew={readOnly ? undefined : () => setEdit({ scope: "project", text: "---\nname: my-skill\ndescription: 什么时候使用这个技能\n---\n\n" })}
-      actions={!readOnly && <>
-        <NativeSelect size="sm" aria-label="导入范围" value={scope} onChange={(event) => setScope(event.target.value as ManagedSkillScope)}>
+      actions={!readOnly && <button className="button" type="button" aria-expanded={importScope !== null} disabled={remote.busy}
+        onClick={() => setImportScope(importScope === null ? "global" : null)}>导入目录</button>}
+      toolbar={!readOnly && importScope !== null && <div className="skill-import-toolbar" role="group" aria-label="导入技能目录">
+        <label>导入到<NativeSelect size="sm" value={importScope} disabled={remote.busy} onChange={(event) => setImportScope(event.target.value as ManagedSkillScope)}>
           <option value="project">当前项目</option><option value="global">所有项目</option>
-        </NativeSelect>
-        <label className="button" title="导入技能目录">导入目录<input className="visually-hidden" type="file" aria-label="导入技能目录" {...{ webkitdirectory: "" }} multiple disabled={remote.busy}
+        </NativeSelect></label>
+        <button className="button" type="button" disabled={remote.busy} onClick={() => directoryInput.current?.click()}>{remote.busy ? "导入中…" : "选择目录"}</button>
+        <input hidden ref={directoryInput} type="file" aria-label="技能目录" {...{ webkitdirectory: "" }} multiple disabled={remote.busy}
           onChange={(event) => {
             const files = Array.from(event.currentTarget.files ?? []);
             event.currentTarget.value = "";
             if (files.length) void remote.act(async () => {
-              const bundle = new FormData(); bundle.set("scope", scope);
+              const bundle = new FormData(); bundle.set("scope", importScope);
               for (const file of files) {
                 const relative = file.webkitRelativePath.split("/").slice(1).join("/");
                 if (relative && file.name !== ".DS_Store") bundle.append(relative, file);
               }
-              await api(endpoint + "/skills/bundle", { method: "POST", body: bundle }); await remote.reload();
+              await api(endpoint + "/skills/bundle", { method: "POST", body: bundle }); await remote.reload(); setImportScope(null);
             });
-          }}/></label>
-      </>}>
+          }}/>
+      </div>}>
       {remote.items?.map((item) => <li key={item.scope + ":" + item.name}><button className="extension-row" type="button" disabled={remote.busy}
         onClick={() => void remote.act(() => show(item))}><span><strong>/{item.name}</strong><small>{item.description}</small></span><small>{{ project: "项目", external: "本机", global: "全局", provider: "扩展" }[item.scope]}</small></button></li>)}
     </ItemList>

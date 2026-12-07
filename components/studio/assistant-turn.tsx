@@ -163,6 +163,25 @@ function BackgroundTask({ run, files, onOpen, control }: {
       (run.sessionId ? "?session=" + encodeURIComponent(run.sessionId) : "")}/>}
   </div>;
 }
+function TurnBackgroundTasks({ tasks, files, onOpen, control }: {
+  tasks: Run[]; files: Artifact[]; onOpen: (id: string) => void; control?: (run: Run, action: Action) => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const panel = useId();
+  const visible = tasks.filter((task) => isActiveRun(task) || task.status === "paused");
+  const finished = tasks.filter((task) => task.status === "done" || task.status === "failed" || task.status === "cancelled");
+  const failures = finished.filter((task) => task.status === "failed").length;
+  const row = (task: Run) => <BackgroundTask key={task.id} run={task} files={files} onOpen={onOpen} control={control}/>;
+  return <>
+    {visible.map(row)}
+    {finished.length > 0 && <div className="background-history">
+      <button type="button" className="assistant-process-toggle" aria-expanded={expanded} aria-controls={panel} onClick={() => setExpanded(!expanded)}>
+        <ListCollapse size={14}/><span>后台任务记录</span><span className="assistant-process-count">{finished.length} 项{failures > 0 && " · " + failures + " 项失败"}</span><ChevronRight size={12} className="tool-chevron"/>
+      </button>
+      <div id={panel} hidden={!expanded} className="assistant-process-steps">{expanded && finished.map(row)}</div>
+    </div>}
+  </>;
+}
 function AssistantProcess({ steps, running, children }: { steps: ExecutionStep[]; running?: ExecutionStep; children: React.ReactNode }) {
   const [expanded, setExpanded] = useState(false);
   const panel = useId();
@@ -183,9 +202,9 @@ function AssistantProcess({ steps, running, children }: { steps: ExecutionStep[]
 }
 
 // Mirrors the reference's independent assistant-step and tool nodes instead of replacing one turn-wide text buffer.
-export function AssistantTurn({ run, content, control, controlBackground, runs, steps, replies, count, files, onOpen, nodes: selectedNodes, showStatus = true, showHistory = true, onHistory, questions, onAnswerQuestion }: {
+export function AssistantTurn({ run, content, turnFiles, control, controlBackground, runs, steps, replies, count, files, onOpen, nodes: selectedNodes, showStatus = true, showHistory = true, onHistory, questions, onAnswerQuestion }: {
   run?: Run; content: string; control: (action: Action) => void; controlBackground?: (run: Run, action: Action) => void; runs: Run[]; steps: ExecutionStep[]; replies: AssistantReply[]; count: number; files: Artifact[]; onOpen: (id: string) => void;
-  nodes?: ConversationNode[]; showStatus?: boolean; showHistory?: boolean; onHistory?: (steps: ExecutionStep[]) => void;
+  turnFiles?: React.ReactNode; nodes?: ConversationNode[]; showStatus?: boolean; showHistory?: boolean; onHistory?: (steps: ExecutionStep[]) => void;
   questions?: Interaction[]; onAnswerQuestion?: (id: string) => void;
 }) {
   const [extra, setExtra] = useState<ExecutionStep[]>([]), [loading, setLoading] = useState(false), [loadError, setLoadError] = useState(""), [clock, setClock] = useState(Date.now);
@@ -242,6 +261,7 @@ export function AssistantTurn({ run, content, control, controlBackground, runs, 
       </div>;
     })}
     {showStatus && !hasReply && (run?.streamText || content) && <MarkdownBody content={run?.streamText || content} files={files} onOpen={onOpen}/>}
+    {showStatus && turnFiles}
     {showStatus && showRootActivity && <div className="execution-row" role="status"><span className="task-status-dot" data-running/><span>{retrying ?
       (seconds ? seconds + " 秒后重试" : "等待重试") + (retryCount ? " · " + retryCount : "") : liveReplies.has(run.id) ? "正在接收模型输出" : run.label}</span></div>}
     {showStatus && activeChildren.filter((item) => !liveTools.has(item.id)).map((item) => <div className="execution-row" role="status" key={item.id}><span className="task-status-dot" data-running/><span>{roleName(item)}</span><span>{liveReplies.has(item.id) ? "正在接收模型输出" : item.label}</span></div>)}
@@ -257,7 +277,7 @@ export function AssistantTurn({ run, content, control, controlBackground, runs, 
         </span>}
       </div>)}
     </details>)}
-    {showStatus && children.filter((item) => item.background).map((item) => <BackgroundTask key={item.id} run={item} files={files} onOpen={onOpen} control={controlBackground}/>)}
+    {showStatus && <TurnBackgroundTasks tasks={children.filter((item) => item.background)} files={files} onOpen={onOpen} control={controlBackground}/>}
     {showStatus && run?.payload.cancellation?.detail && <p className="task-status-detail">{run.payload.cancellation.detail}</p>}
     {showStatus && errors.map((item) => <p className="task-status-detail" key={item.id}>{item.id !== run?.id ? roleName(item) + "：" : ""}{readableError(item.error!)}</p>)}
     {showStatus && run?.status === "failed" && !run.payload.imported && !run.payload.inherited && <button className="history-more" onClick={() => control(run.payload.submissionUnknown ? "resubmit" : "resume")}>{run.payload.submissionUnknown ? "核对后重新提交" : "重试"}</button>}

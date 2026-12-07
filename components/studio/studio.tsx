@@ -1,6 +1,6 @@
 "use client";
 import { type CSSProperties, type DragEvent, type KeyboardEvent, type ReactNode, Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Activity, ArrowDown, ArrowUp, Blocks, Check, ChevronDown, ChevronRight, Clapperboard, Command, Download, FileText, Film, Folder, FolderOpen, GitBranch, Image as ImageIcon, Link2, ListOrdered, LoaderCircle, Music2, PanelLeftClose, PanelLeftOpen, PanelRight, Paperclip, Pencil, Pin, Plus, RotateCcw, Search, Settings2, Square, Trash2, Users, X } from "lucide-react";
+import { Activity, ArrowDown, ArrowUp, Blocks, Check, ChevronDown, ChevronRight, Clapperboard, Command, Download, FileText, Film, Folder, FolderOpen, GitBranch, Image as ImageIcon, Link2, ListOrdered, LoaderCircle, MoreHorizontal, Music2, PanelLeftClose, PanelLeftOpen, PanelRight, Paperclip, Pencil, Pin, Plus, RotateCcw, Search, Settings2, Square, Trash2, Users, X } from "lucide-react";
 import { CHAT_ATTACHMENT_LIMIT, STUDIO_NAME, type Artifact, type ChatSubmission, type ExecutionStep, type HistoryMatch, type HistoryPage, type MessageAttachment, type Project, type ProjectSession, type PublicSettings, type QueuedChat, type QueuedChatEdit, type Run, type RunIntent, type SessionActivity, type SessionSearchMatch, type SessionTurnSummary, type TurnFileChange, type WorkspaceFrame, type WorkspaceSnapshot } from "@/lib/studio/types";
 import { descendantRunIds, isActiveRun, projectChatFlow } from "@/lib/studio/conversation";
 import { applyWorkspaceDelta, prependHistory } from "@/lib/studio/workspace-feed";
@@ -808,18 +808,22 @@ export default function Studio() {
           </HeaderPopover>}
         </div>}
         <div className="toolbar-spacer"/>
-        {currentSnapshot && <button className="icon-button" title="扩展" aria-label="扩展" onClick={() => setExtensions("skills")}><Blocks size={17}/></button>}
-        {currentSnapshot && <button className="icon-button" title="执行检查器" aria-label="执行检查器" onClick={() => setInspecting(true)}><Activity size={17}/></button>}
-        {currentSnapshot?.messages.length ? <button className="icon-button" title="轮次导航" aria-label="轮次导航" onClick={() => setOutlineOpen(true)}><ListOrdered size={17}/></button> : null}
         {snapshot && <button className="icon-button" title="搜索对话" aria-label="搜索对话" onClick={() => {
           setHistorySearch(""); setMatches(null); void searchMessages("");
         }}><Search size={17}/></button>}
         <button className={"icon-button " + (workspaceOpen ? "pressed" : "")} title="文件" aria-label={workspaceOpen ? "收起文件区域" : "打开文件区域"} aria-expanded={workspaceOpen} onClick={() => setWorkspaceOpen((open) => !open)}><PanelRight size={18}/></button>
-        <HeaderPopover key={"export:" + scope} label="导出" panel="conversation-export" iconOnly trigger={<Download size={18} aria-hidden="true"/>}>
+        <HeaderPopover key={"more:" + scope} label="更多操作" panel="conversation-more" iconOnly trigger={<MoreHorizontal size={18} aria-hidden="true"/>}>
+          {currentSnapshot && <>
+            <PopoverClose className="conversation-popover-action" onClick={() => setExtensions("skills")}><Blocks size={15}/>扩展</PopoverClose>
+            <PopoverClose className="conversation-popover-action" onClick={() => setInspecting(true)}><Activity size={15}/>执行检查器</PopoverClose>
+            {!!currentSnapshot.messages.length && <PopoverClose className="conversation-popover-action" onClick={() => setOutlineOpen(true)}><ListOrdered size={15}/>轮次导航</PopoverClose>}
+          </>}
+          <details className="more-export"><summary className="conversation-popover-action"><Download size={15}/>导出<ChevronRight size={12}/></summary>
           <PopoverClose className="conversation-popover-action" disabled={!currentSnapshot} onClick={() => void copySession()}>复制对话为 Markdown</PopoverClose>
           <PopoverClose className="conversation-popover-action" disabled={!currentSnapshot} onClick={() => { window.location.href = "/api/studio" + scopedEndpoint(scope, "/sessions/export"); }}>下载对话日志</PopoverClose>
           <PopoverClose className="conversation-popover-action" disabled={!currentSnapshot} onClick={() => { window.location.href = "/api/studio/projects/" + projectId + "/export?format=archive"; }}>下载项目归档</PopoverClose>
           <PopoverClose className="conversation-popover-action" disabled={!currentSnapshot} onClick={() => { window.location.href = "/api/studio/projects/" + projectId + "/export"; }}>下载项目文本</PopoverClose>
+          </details>
           {!archived && <PopoverClose className="conversation-popover-action" disabled={!currentSnapshot || sending} onClick={() => void sendShortcut("将项目视频素材合成 MP4。")}>合成 MP4</PopoverClose>}
           <PopoverClose className="conversation-popover-action" disabled={!currentSnapshot || sending} onClick={() => void archiveProject()}>{projectArchived ? "恢复项目" : "归档项目"}</PopoverClose>
           <PopoverClose className="conversation-popover-action" disabled={importing} onClick={() => importInput.current?.click()}>{importing ? "正在导入" : "导入项目归档"}</PopoverClose>
@@ -838,12 +842,29 @@ export default function Studio() {
         {snapshot && chatFlow.map(({ message, key, nodes, first, last, pending }) => {
           const run = message.role === "assistant" && message.runId ? snapshot.runs.find((r) => r.id === message.runId) : undefined;
           const changes = last && run && ["done", "failed", "cancelled", "paused"].includes(run.status) ? snapshot.changesByRun?.[run.id] : undefined;
+          const turnIds = last && run ? descendantRunIds(run.id, snapshot.runs) : undefined;
+          const delivered = turnIds ? snapshot.deliveries?.filter((delivery) => turnIds.has(delivery.runId)).flatMap((delivery) => delivery.files) ?? [] : [];
+          const deliveries = [...new Map(delivered.map((file) => [file.id + ":" + file.version, file])).values()]
+            .sort((a, b) => Number(b.kind === "final") - Number(a.kind === "final"));
+          const otherFiles = last ? message.artifactIds.filter((id) => !changes?.some((change) => change.id === id) && !deliveries.some((file) => file.id === id)) : [];
+          const turnFiles = <>
+            {deliveries.length > 0 && <div className="message-files delivered-files" role="group" aria-label="交付文件">
+              {deliveries.map((file) =>
+                <button key={file.id + ":" + file.version} data-final={file.kind === "final" || undefined} onClick={() => void openPinned(file)} title={file.path + " · v" + file.version}>
+                  <FileIcon kind={file.kind}/><span>{file.label || file.path.split("/").pop()}</span><small>v{file.version}</small>
+                </button>)}
+            </div>}
+            {otherFiles.length > 0 && <div className="message-files">{otherFiles.map((id) => {
+              const f = snapshot.artifacts.find((a) => a.id === id);
+              return f ? <button key={id} onClick={() => openFile(id)}><FileIcon kind={f.kind} size={16}/><span>{f.path.split("/").pop()}</span><ChevronRight size={14}/></button> : null;
+            })}</div>}
+          </>;
           const echo = pending?.echo, steer = pending?.steer;
           const retryEcho = echo && (echo.status === "failed" || echo.status === "unconfirmed");
           return <div className={"message " + message.role} key={key} data-message-id={message.id} data-pending-chat={echo?.status ?? (steer ? "steering" : undefined)}>
           {message.role === "assistant" && <div className="message-author">{agentName[message.agent || "main"]}</div>}
           <div className={message.role === "user" ? "user-message-bubble" : undefined}>
-          {message.role === "assistant" ? <AssistantTurn run={run} content={last ? message.content : ""}
+          {message.role === "assistant" ? <AssistantTurn run={run} turnFiles={turnFiles} content={last ? message.content : ""}
             runs={snapshot.runs} steps={allSteps} replies={snapshot.replies || []} nodes={nodes} showStatus={last} showHistory={first}
             questions={archived ? undefined : questions} onAnswerQuestion={showQuestion}
             onHistory={(steps) => setHistorySteps((old) => [...old, ...steps])} count={snapshot.stepCounts?.[message.runId || ""] || 0} files={snapshot.artifacts} onOpen={openFile}
@@ -868,20 +889,7 @@ export default function Studio() {
                 })}
               </div>}
             </>}
-          {last && message.artifactIds.some((id) => !changes?.some((change) => change.id === id)) && <div className="message-files">{message.artifactIds.filter((id) => !changes?.some((change) => change.id === id)).map((id) => {
-            const f = snapshot.artifacts.find((a) => a.id === id);
-            return f ? <button key={id} onClick={() => openFile(id)}><FileIcon kind={f.kind} size={16}/><span>{f.path.split("/").pop()}</span><ChevronRight size={14}/></button> : null;
-          })}</div>}
-          {last && run && !isActiveRun(run) && (() => {
-            const ids = descendantRunIds(run.id, snapshot.runs);
-            const files = snapshot.deliveries?.filter((delivery) => ids.has(delivery.runId)).flatMap((delivery) => delivery.files) ?? [];
-            return files.length > 0 && <div className="message-files" aria-label="交付文件">
-              {[...new Map(files.map((file) => [file.id + ":" + file.version, file])).values()].map((file) =>
-                <button key={file.id + ":" + file.version} onClick={() => void openPinned(file)} title={file.path + " · v" + file.version}>
-                  <FileIcon kind={file.kind}/><span>{file.label || file.path.split("/").pop()}</span><small>v{file.version}</small>
-                </button>)}
-            </div>;
-          })()}
+          {message.role === "user" && turnFiles}
           {run && !!changes?.length && <TurnChanges changes={changes} onOpen={(change) => openChange(run.id, change)}/>}
           {message.role === "assistant" && last && (!run || !isActiveRun(run)) && <div className="assistant-message-footer">
             {message.content.trim() && <MessageActions content={message.content} onError={() => setNotice("复制失败，请重试。")}/>}

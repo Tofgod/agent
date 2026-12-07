@@ -1,6 +1,8 @@
 "use client";
 import { useEffect, useState } from "react";
-import { Check, ChevronDown, Download, History, LockKeyhole, LockKeyholeOpen, Paperclip, X } from "lucide-react";
+import { Check, ChevronDown, Download, History, LockKeyhole, LockKeyholeOpen, MoreHorizontal, Paperclip, X } from "lucide-react";
+import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { FileLabel } from "./file-label";
 import type { Artifact } from "@/lib/studio/types";
 import { Modal } from "./modal";
 import { TextPreview } from "./text-preview";
@@ -49,21 +51,38 @@ export function FilePreview({ file, artifacts, onClose, onSave, onLock, onMake, 
   };
   const media = ["image", "video", "audio", "final"].includes(file.kind);
   const filename = file.path.split("/").pop()!;
+  const download = async () => {
+    try {
+      if (file.url) {
+        const response = await fetch(file.url);
+        if (!response.ok) throw new Error("下载文件失败");
+        downloadBlob(await response.blob(), filename);
+      } else downloadBlob(new Blob([draft.value], { type: "text/markdown;charset=utf-8" }), filename);
+    } catch (failure) { setError((failure as Error).message); }
+  };
   return <section className="workspace-pane" aria-label="文件预览与编辑">
-    <div className="file-toolbar"><span className="file-name" title={file.path}>{filename}</span>
-      {historical ? <span className="version-button">v{file.version}</span> : <button className="version-button" onClick={history} title="历史版本">v{file.version}<ChevronDown size={11}/></button>}<div className="toolbar-spacer"/>
-      {onOpenCurrent && <button className="text-button" onClick={onOpenCurrent}>当前版本</button>}
-      {!media && !historical && <div className="preview-tabs"><button className={!editing ? "active" : ""} onClick={() => setEditing(false)}>预览</button><button className={editing ? "active" : ""} onClick={() => setEditing(true)}>编辑</button></div>}
-      {!historical && <><button className="icon-button" disabled={!onAttach || attached || file.status !== "ready"}
-        title={attached ? "已添加到消息" : "添加到消息"} aria-label={attached ? "已添加到消息" : "添加到消息"} onClick={onAttach}>
-        {attached ? <Check size={15}/> : <Paperclip size={15}/>}
-      </button>
-      <button className="icon-button" onClick={() => void onLock(!file.locked)} title={file.locked ? "解锁" : "锁定"} aria-label={file.locked ? "解锁文件" : "锁定文件"}>{file.locked ? <LockKeyhole size={15}/> : <LockKeyholeOpen size={15}/>}</button></>}
-      <button className="icon-button" aria-label="下载文件" title="下载" onClick={async () => {
-        if (file.url) { const r = await fetch(file.url); downloadBlob(await r.blob(), filename); }
-        else downloadBlob(new Blob([draft.value], { type: "text/markdown;charset=utf-8" }), filename);
-      }}><Download size={15}/></button>
-      <button className="icon-button" onClick={onClose} aria-label="关闭当前文件" title="关闭文件"><X size={17}/></button>
+    <div className="preview-toolbar">
+      <div className="preview-file-title"><span className="preview-file-name" title={file.path}><FileLabel name={filename}/></span>
+        {historical ? <span className="version-button">v{file.version}</span> : <button className="version-button" onClick={history} title="历史版本">v{file.version}<ChevronDown size={11}/></button>}
+      </div>
+      <div className="preview-controls">
+        {onOpenCurrent && <button className="text-button" onClick={onOpenCurrent}>当前版本</button>}
+        {!media && !historical && <div className="preview-tabs" role="group" aria-label="文档视图"><button aria-pressed={!editing} className={!editing ? "active" : ""} onClick={() => setEditing(false)}>预览</button><button aria-pressed={editing} className={editing ? "active" : ""} onClick={() => setEditing(true)}>编辑</button></div>}
+        <div className="preview-tools">
+          {!historical && <button className="icon-button" disabled={!onAttach || attached || file.status !== "ready"}
+            title={attached ? "已添加到消息" : "添加到消息"} aria-label={attached ? "已添加到消息" : "添加到消息"} onClick={onAttach}>
+            {attached ? <Check size={15}/> : <Paperclip size={15}/>}
+          </button>}
+          <Popover>
+            <PopoverTrigger className="icon-button" aria-label="更多文件操作" title="更多文件操作"><MoreHorizontal size={17}/></PopoverTrigger>
+            <PopoverContent align="end" className="conversation-popover file-action-menu" aria-label="更多文件操作">
+              {!historical && <PopoverClose className="conversation-popover-action" onClick={() => void onLock(!file.locked)}>{file.locked ? <LockKeyholeOpen size={14}/> : <LockKeyhole size={14}/>} {file.locked ? "解锁文件" : "锁定文件"}</PopoverClose>}
+              <PopoverClose className="conversation-popover-action" onClick={() => void download()}><Download size={14}/> 下载文件</PopoverClose>
+            </PopoverContent>
+          </Popover>
+          <button className="icon-button" onClick={onClose} aria-label="关闭当前文件" title="关闭文件"><X size={17}/></button>
+        </div>
+      </div>
     </div>
     {file.status === "stale" && <div className="file-notice">内容需要更新</div>}
     {conflict && <div className="file-notice conflict-notice"><span>文件已有新版本，当前草稿已保留。</span><div>

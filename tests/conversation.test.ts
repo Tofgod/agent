@@ -189,3 +189,19 @@ test("background tasks put the pause and cancel text after the status", async ()
   await store.controlTree(await store.run(String(job.task_id), project.id), "pause");
   assert.match(markup(await store.snapshot(project.id, "alice"), run.id), /background-task-actions"><button[^>]+>继续<\/button><button[^>]+>取消<\/button>/);
 });
+
+test("deliveries precede visible background work and terminal jobs share a collapsed history", async () => {
+  const { store, project, run } = await setup();
+  const snapshot = await store.snapshot(project.id, "alice");
+  const parent = snapshot.runs.find((item) => item.id === run.id)!;
+  const statuses = ["queued", "running", "waiting", "paused", "done", "failed", "cancelled"] as const;
+  const tasks = statuses.map<typeof parent>((status) => ({ ...parent, parentRunId: parent.id, id: "job-" + status, background: true, status }));
+  const html = renderToStaticMarkup(createElement(AssistantTurn, { run: parent, runs: [parent, ...tasks],
+    content: "本轮答复", turnFiles: createElement("button", null, "本轮交付"), control: () => {},
+    steps: [], replies: [], count: 0, files: [], onOpen: () => {} }));
+  assert.ok(html.indexOf("本轮答复") < html.indexOf("本轮交付"));
+  assert.ok(html.indexOf("本轮交付") < html.indexOf('data-background-task="job-queued"'));
+  for (const task of tasks.slice(0, 4)) assert.ok(html.includes('data-background-task="' + task.id + '"'));
+  for (const task of tasks.slice(4)) assert.ok(!html.includes('data-background-task="' + task.id + '"'));
+  assert.match(html, /aria-expanded="false"[^>]*>[\s\S]*?后台任务记录[\s\S]*?3 项 · 1 项失败/);
+});
